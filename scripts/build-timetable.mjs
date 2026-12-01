@@ -21,6 +21,7 @@ import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
 import { shapePath } from '../proxy/polyline.js';
 import { appStops } from './app-stops.mjs';
+import { appExplore, writeAppExplore } from './app-explore.mjs';
 export { TRIP_BUCKETS, bucketOf, safeId };
 
 // Okno: včerejšek + 7 dní. Odjezdy a osa potřebují jen včera/dnes/zítra, rezerva pokryje pár dní bez sestavení.
@@ -274,7 +275,12 @@ export async function writeRegion(out, built) {
   }
   for (let i = 0; i < built.trips.length; i++) await writeFile(join(dir, 'trips', `${i}.json`), JSON.stringify(built.trips[i]));
   // seznam zastávek pro aplikaci (regiony bez vlastního seznamu, config.appStops)
-  if (built.appStops) await writeFile(join(dir, 'app-stops.json'), JSON.stringify(appStops(built)));
+  if (built.appStops) {
+    const list = appStops(built);
+    await writeFile(join(dir, 'app-stops.json'), JSON.stringify(list));
+    const x = await writeAppExplore(join(dir, 'explore'), appExplore(built, list));
+    console.log(`${built.meta.region} Co pojede: ${x.tiles} dlaždic (${x.tileMB} MB), ${x.lines} linek`);
+  }
   let shapeBytes = 0;
   for (let i = 0; i < (built.shapes?.length ?? 0); i++) {
     const text = JSON.stringify(built.shapes[i]);
