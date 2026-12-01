@@ -54,7 +54,8 @@ class Interner {
 }
 
 // built = výsledek buildRegion, stopList = výsledek appStops (uzly se stejnými ID jako tabule)
-export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zoom: 10 }, name = 'Belgie', license = 'CC BY 4.0' } = {}) {
+export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zoom: 10 }, name = 'Belgie', license = 'CC BY 4.0', alerts = '', tidy = true } = {}) {
+  const clean = tidy ? titleCase : (s) => s; // velká písmena upravit jen u belgických dopravců (v PID je „OC“ správně)
   const { meta, stops } = built;
   const byStop = new Map();
   for (const node of stopList.nodes) for (const s of node.s) for (const g of s.g) byStop.set(g, node);
@@ -62,10 +63,10 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const routes = [];
   const routeIdx = new Map(); // linka|druh|noční -> index (stejná linka u víc záznamů routes.txt jen jednou)
   const useRoute = (i) => {
-    const [line, type, night] = meta.routes[i];
+    const [line, type, night, color = ''] = meta.routes[i];
     const key = `${line}|${type}|${night ? 1 : 0}`;
     let r = routeIdx.get(key);
-    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, '']); routeIdx.set(key, r); }
+    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, color]); routeIdx.set(key, r); }
     return r;
   };
   const masks = meta.services.map(([, bits]) => maskB64(bits));
@@ -73,7 +74,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const events = new Map(); // uzel -> [devítice za sebou]
   const kinds = new Map();
   const variants = new Map(); // linka|tvar nebo uzly -> počet spojů
-  const label = (id) => byStop.get(id)?.n ?? titleCase(stops[id]?.[0] ?? '');
+  const label = (id) => byStop.get(id)?.n ?? clean(stops[id]?.[0] ?? '');
 
   for (const bucket of built.trips) {
     for (const trip of Object.values(bucket)) {
@@ -83,7 +84,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
       const bit = kindBit(routes[ri][1]);
       const last = timeline.length - 1;
       const origin = heads.get(label(timeline[0][0]));
-      const head = heads.get(titleCase(tripHead || '') || label(timeline[last][0]));
+      const head = heads.get(clean(tripHead || '') || label(timeline[last][0]));
       const first = Math.floor(timeline[0][3] / 60);
       const end = Math.floor(timeline[last][2] / 60);
       const seq = [];
@@ -182,7 +183,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const start = ymdIso(meta.base);
   const content = {
     v: 1, region: meta.region, start, days: meta.days, grid: GRID, bbox, view,
-    feeds: [{ code: meta.region, name, from: start, to: addIso(start, meta.days - 1), license, alerts: '' }],
+    feeds: [{ code: meta.region, name, from: start, to: addIso(start, meta.days - 1), license, alerts }],
     tiles: [...tiles.keys()], lines: true,
   };
   const digest = createHash('sha256').update(routesText).update(JSON.stringify(content));

@@ -7,6 +7,9 @@
 import { titleCase } from '../proxy/timetable/names.js';
 
 const MERGE_M = 350;
+const MERGE_TOWN_M = 300; // název s obcí navíc: jen blízko sebe
+const STATION_M = 250; // zastávka „…Station / Gare / Statie“ hned u nádraží patří k němu
+const STATION_WORD = /(^| )(station|gare|statie|centraal station|sncb|nmbs)( |$)|station( |$)/;
 const R = 6371000;
 const dist = (a, b) => {
   const x = ((b[1] - a[1]) * Math.PI / 180) * Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180);
@@ -68,6 +71,45 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     const p = platform ?? m?.[2];
     if (p) s.p = p;
     c.s.push(s);
+  }
+
+  // De Lijn (a TEC) mají v názvu obec: „Brussel De Brouckère“ patří k „De Brouckere“, když stojí těsně vedle
+  for (const [key, list] of byName) {
+    const words = key.split(' ');
+    for (let cut = 1; cut < words.length && cut <= 2; cut++) {
+      const rest = words.slice(cut).join(' ');
+      if (rest.length < 6) break;
+      const targets = byName.get(rest);
+      if (!targets) continue;
+      for (const c of [...list]) {
+        const to = targets.find((x) => dist(x.at, c.at) <= MERGE_TOWN_M);
+        if (!to) continue;
+        to.s.push(...c.s);
+        to.other.add(c.name);
+        for (const alt of c.other) to.other.add(alt);
+        list.splice(list.indexOf(c), 1);
+      }
+      break;
+    }
+  }
+
+  // MHD před nádražím se jmenuje jinak než stanice („Namur Gare“, „Gare du Midi“, „Antwerpen Centraal Station“)
+  const all = [...byName.values()];
+  const trains = all.flat().filter((c) => c.s.some((s) => s.t === 'train'));
+  for (const list of all) {
+    for (const c of [...list]) {
+      if (c.s.some((s) => s.t === 'train') || !STATION_WORD.test(c.key)) continue;
+      let best = null;
+      for (const t of trains) {
+        const d = Math.min(...t.s.map((s) => dist(s.a, c.at))); // k nejbližšímu nástupišti
+        if (d <= STATION_M && (!best || d < best.d)) best = { t, d };
+      }
+      if (!best) continue;
+      best.t.s.push(...c.s);
+      best.t.other.add(c.name);
+      for (const alt of c.other) best.t.other.add(alt);
+      list.splice(list.indexOf(c), 1);
+    }
   }
 
   const used = new Set();

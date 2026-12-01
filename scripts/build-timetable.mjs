@@ -125,9 +125,9 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       services.push([P + id, m.join('')]);
     }
     const routeIdx = new Map();
-    for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night'])) {
+    for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night', 'route_color'])) {
       routeIdx.set(r.route_id, routes.length);
-      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1']);
+      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase()]);
     }
     for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;
@@ -275,10 +275,18 @@ export async function writeRegion(out, built) {
   }
   for (let i = 0; i < built.trips.length; i++) await writeFile(join(dir, 'trips', `${i}.json`), JSON.stringify(built.trips[i]));
   // seznam zastávek pro aplikaci (regiony bez vlastního seznamu, config.appStops)
+  // „Co pojede?“: regiony se seznamem z dat (appStops), nebo se seznamem, který už má aplikace (exploreStops)
+  let list = null;
   if (built.appStops) {
-    const list = appStops(built);
+    list = appStops(built);
     await writeFile(join(dir, 'app-stops.json'), JSON.stringify(list));
-    const x = await writeAppExplore(join(dir, 'explore'), appExplore(built, list));
+  } else if (built.exploreStops) {
+    const res = await fetch(built.exploreStops);
+    if (!res.ok) throw new Error(`${built.exploreStops}: HTTP ${res.status}`);
+    list = await res.json(); // stejná ID uzlů jako tabule
+  }
+  if (list) {
+    const x = await writeAppExplore(join(dir, 'explore'), appExplore(built, list, built.exploreOptions));
     console.log(`${built.meta.region} Co pojede: ${x.tiles} dlaždic (${x.tileMB} MB), ${x.lines} linek`);
   }
   let shapeBytes = 0;
@@ -365,6 +373,8 @@ async function main() {
   const t1 = Date.now();
   const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days });
   built.appStops = config.appStops === true;
+  built.exploreStops = config.exploreStops ?? null;
+  built.exploreOptions = config.explore;
   const res = await writeRegion(out, built);
   console.log(`${regionId}: ${res.nodes} uzlů (${res.nodeMB} MB), ${res.shapes} tras (${res.shapeMB} MB), ${built.meta.services.length} služeb, ${Date.now() - t1} ms -> ${res.dir}`);
 }
