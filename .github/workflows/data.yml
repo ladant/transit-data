@@ -6,7 +6,12 @@ name: Jízdní řády
 on:
   schedule:
     - cron: '23 * * * *'
-  workflow_dispatch:
+  workflow_dispatch:          # tlačítko v Actions i externí cron (docs/CRON.md)
+    inputs:
+      force:
+        description: 'Sestavit i když už dnes sestaveno je'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,14 +29,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      # vždy nejnovější main: běh, který čekal ve frontě, musí vidět datum zapsané tím předchozím
       - uses: actions/checkout@v4
+        with: { ref: main }
 
-      - name: Gate (jen plánovaný běh)
+      # dnešní sestavení jen jednou, ať ho spustil plán GitHubu nebo externí cron
+      - name: Gate
         id: gate
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$(date -u +%-H)" -ge "$BUILD_HOUR" ] && [ "$(cat data-build.txt 2>/dev/null)" != "$(date -u +%F)" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+            echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::Dnes už sestaveno nebo je moc brzy, přeskakuji"; fi
 
       - uses: actions/setup-node@v4
         if: steps.gate.outputs.run == 'true'
