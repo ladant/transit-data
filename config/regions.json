@@ -1,0 +1,122 @@
+{
+  "pid": {
+    "name": "Praha a Středočeský kraj (PID)",
+    "tz": "Europe/Prague",
+    "days": 14,
+    "feeds": [
+      {
+        "id": "pid",
+        "url": "https://data.pid.cz/PID_GTFS.zip",
+        "prefix": "",
+        "node": "asw_node_id",
+        "license": "CC BY 4.0",
+        "attribution": "PID (ROPID), data.pid.cz",
+        "grouped": true
+      }
+    ],
+    "realtime": [
+      {
+        "id": "pid-tu",
+        "url": "https://api.golemio.cz/v2/vehiclepositions/gtfsrt/trip_updates.pb",
+        "headers": {
+          "X-Access-Token": "${GOLEMIO_API_KEY}"
+        },
+        "every": 15
+      },
+      {
+        "id": "pid-vp",
+        "url": "https://api.golemio.cz/v2/vehiclepositions/gtfsrt/vehicle_positions.pb",
+        "headers": {
+          "X-Access-Token": "${GOLEMIO_API_KEY}"
+        },
+        "every": 15
+      }
+    ]
+  },
+  "be": {
+    "name": "Belgie (SNCB, De Lijn, TEC, STIB)",
+    "tz": "Europe/Brussels",
+    "days": 14,
+    "note": "Belgian Mobility Open Data Portal (CC BY 4.0). Bez klíče 100 dotazů/den (jen na zkoušení), s BMC_API_KEY 12 000/den: 3 feedy po 60 s = 4 320/den. ID spojů a zastávek mají předponu gt:/gs:<dopravce>: (kromě STIB). STIB nemá GTFS-RT (jen JSON čekací doby) – zatím jen podle řádu. stop_times.txt belgických feedů nejsou seřazené po spojích (bez grouped: true se sbírají v paměti, jen spoje v okně).",
+    "feeds": [
+      {
+        "id": "be-nmbssncb",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/nmbssncb/static",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/nmbssncb/static",
+        "prefix": "",
+        "node": "parent_station",
+        "license": "CC BY 4.0",
+        "attribution": "Source: NMBS-SNCB – Open Data"
+      },
+      {
+        "id": "be-delijn",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/static",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/delijn/static",
+        "prefix": "",
+        "node": "name",
+        "license": "CC BY 4.0",
+        "attribution": "Source: De Lijn – Open Data"
+      },
+      {
+        "id": "be-tec",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/tec/static",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/tec/static",
+        "prefix": "",
+        "node": "parent_station",
+        "license": "CC BY 4.0",
+        "attribution": "Source: LETEC – Open Data"
+      },
+      {
+        "id": "be-stibmivb",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/stibmivb/static",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/stibmivb/static",
+        "prefix": "stib:",
+        "node": "parent_station",
+        "license": "CC BY 4.0",
+        "attribution": "Source: STIB-MIVB – Open Data"
+      }
+    ],
+    "realtime": [
+      {
+        "id": "be-nmbssncb-tu",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/nmbssncb/rt/trip-update?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/nmbssncb/rt/trip-update?format=protobuf",
+        "stopIds": true,
+        "every": 60
+      },
+      {
+        "id": "be-delijn-tu",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/rt/trip-update?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/delijn/rt/trip-update?format=protobuf",
+        "every": 60
+      },
+      {
+        "id": "be-tec-tu",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/tec/rt/trip-update?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/tec/rt/trip-update?format=protobuf",
+        "every": 60
+      }
+    ]
+  }
+}

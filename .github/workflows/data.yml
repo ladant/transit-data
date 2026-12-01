@@ -1,0 +1,79 @@
+# Denní sestavení jízdních řádů (PID, Belgie) pro backend. Výsledek jde do vydání „data“, server si ho stahuje sám.
+# GitHub plánované běhy zpožďuje i vynechává, proto cron zkouší každou hodinu a „gate“ pustí jen první běh
+# po BUILD_HOUR (UTC), kdy se dnes ještě nesestavovalo.
+name: Jízdní řády
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data
+  cancel-in-progress: false
+
+env:
+  DAYS: '14'
+  BUILD_HOUR: '2'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate (jen plánovaný běh)
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$(date -u +%-H)" -ge "$BUILD_HOUR" ] && [ "$(cat data-build.txt 2>/dev/null)" != "$(date -u +%F)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
+        with: { node-version: '22' }
+
+      - name: Sestavit a vydat
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BMC_API_KEY: ${{ secrets.BMC_API_KEY }}   # nepovinný, bez něj anonymní přístup
+        run: |
+          npm install --no-audit --no-fund
+          gh release view data >/dev/null 2>&1 || gh release create data --title "Jízdní řády" --notes "Denně sestavovaná data, zdroje a licence v README."
+          mkdir -p out
+          gh release download data -p manifest.json -D out --clobber 2>/dev/null || echo '{"regions":{}}' > out/manifest.json
+          failed=0
+          for region in pid be; do
+            if node --max-old-space-size=8192 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
+              tar -czf "out/$region.tar.gz" -C data/tt "$region"
+              sha=$(sha256sum "out/$region.tar.gz" | cut -d' ' -f1)
+              file="$region-${sha:0:12}.tar.gz"
+              mv "out/$region.tar.gz" "out/$file"
+              gh release upload data "out/$file" --clobber
+              node -e 'const fs=require("fs");const [r,file,sha256]=process.argv.slice(1);const m=JSON.parse(fs.readFileSync("out/manifest.json"));m.regions[r]={file,sha256,built:new Date().toISOString()};fs.writeFileSync("out/manifest.json",JSON.stringify(m))' "$region" "$file" "$sha"
+              ls -lh "out/$file"
+            else
+              echo "::error::Sestavení $region selhalo, ve vydání zůstávají předchozí data"; failed=1
+            fi
+          done
+          gh release upload data out/manifest.json --clobber
+          # staré archivy pryč (v manifestu už nejsou)
+          for a in $(gh release view data --json assets -q '.assets[].name'); do
+            [ "$a" = manifest.json ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
+          done
+          exit $failed
+
+      # commit s datem drží plánovaný workflow aktivní (veřejné repo ho po 60 dnech bez aktivity vypne)
+      - name: Záznam data
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          date -u +%F > data-build.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data-build.txt
+          git diff --cached --quiet || (git commit -m "Data sestavena $(cat data-build.txt)" && git push)
