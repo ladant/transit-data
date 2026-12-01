@@ -373,7 +373,8 @@ async function main() {
   const t1 = Date.now();
   const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days });
   built.appStops = config.appStops === true;
-  built.exploreStops = config.exploreStops ?? null;
+  // EXPLORE_STOPS_PID apod.: jiná adresa seznamu zastávek (vlastní server místo testovací aplikace)
+  built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;
   built.exploreOptions = config.explore;
   const res = await writeRegion(out, built);
   console.log(`${regionId}: ${res.nodes} uzlů (${res.nodeMB} MB), ${res.shapes} tras (${res.shapeMB} MB), ${built.meta.services.length} služeb, ${Date.now() - t1} ms -> ${res.dir}`);
