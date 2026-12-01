@@ -20,6 +20,7 @@ import { routeType } from '../proxy/format.js';
 import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
 import { shapePath } from '../proxy/polyline.js';
+import { appStops } from './app-stops.mjs';
 export { TRIP_BUCKETS, bucketOf, safeId };
 
 // Okno: včerejšek + 7 dní. Odjezdy a osa potřebují jen včera/dnes/zítra, rezerva pokryje pár dní bez sestavení.
@@ -112,6 +113,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   const tripsOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
   const shapesOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
   let shapeCount = 0;
+  const aliases = new Map(); // název zastávky -> překlady (Belgie: francouzsky i nizozemsky)
 
   for (const feed of feeds) {
     const P = feed.prefix ?? '';
@@ -130,6 +132,13 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       if (s.location_type && s.location_type !== '0') continue;
       const node = feed.node === 'name' ? `n-${slug(s.stop_name)}` : (feed.node && s[feed.node]) || s.parent_station || s.stop_id;
       stops[P + s.stop_id] = [s.stop_name, s.platform_code || null, P + node, round5(s.stop_lat), round5(s.stop_lon)];
+    }
+    if (f['translations.txt']) {
+      for (const r of table(f['translations.txt'], ['table_name', 'field_name', 'language', 'translation', 'field_value'])) {
+        if (r.table_name !== 'stops' || r.field_name !== 'stop_name' || !r.field_value || !['fr', 'nl'].includes(r.language)) continue;
+        if (!aliases.has(r.field_value)) aliases.set(r.field_value, new Set());
+        aliases.get(r.field_value).add(r.translation);
+      }
     }
     const trips = new Map();
     const usedShapes = new Set();
@@ -228,6 +237,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     trips: tripsOut,
     shapes: shapesOut,
     shapeCount,
+    aliases,
   };
 }
 
@@ -263,6 +273,8 @@ export async function writeRegion(out, built) {
     await writeFile(join(dir, 'nodes', `${safeId(id)}.json`), text);
   }
   for (let i = 0; i < built.trips.length; i++) await writeFile(join(dir, 'trips', `${i}.json`), JSON.stringify(built.trips[i]));
+  // seznam zastávek pro aplikaci (regiony bez vlastního seznamu, config.appStops)
+  if (built.appStops) await writeFile(join(dir, 'app-stops.json'), JSON.stringify(appStops(built)));
   let shapeBytes = 0;
   for (let i = 0; i < (built.shapes?.length ?? 0); i++) {
     const text = JSON.stringify(built.shapes[i]);
@@ -287,7 +299,7 @@ export async function loadZip(url, headers, cacheFile) {
   return buf;
 }
 
-const SMALL = ['stops.txt', 'routes.txt', 'trips.txt', 'calendar.txt', 'calendar_dates.txt'];
+const SMALL = ['stops.txt', 'routes.txt', 'trips.txt', 'calendar.txt', 'calendar_dates.txt', 'translations.txt'];
 // Malé soubory celé jako text, stop_times.txt a shapes.txt průběžně po řádcích (rozbalené mají i přes 1 GB).
 export function readGtfsZip(buf, extra = []) {
   const data = new Uint8Array(buf);
@@ -346,6 +358,7 @@ async function main() {
   }
   const t1 = Date.now();
   const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days });
+  built.appStops = config.appStops === true;
   const res = await writeRegion(out, built);
   console.log(`${regionId}: ${res.nodes} uzlů (${res.nodeMB} MB), ${res.shapes} tras (${res.shapeMB} MB), ${built.meta.services.length} služeb, ${Date.now() - t1} ms -> ${res.dir}`);
 }

@@ -34,6 +34,7 @@
     ]
   },
   "be": {
+    "appStops": true,
     "name": "Belgie (SNCB, De Lijn, TEC, STIB)",
     "tz": "Europe/Brussels",
     "days": 14,
