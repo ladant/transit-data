@@ -33,7 +33,7 @@ const add = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 
 // built = výsledek buildRegion; aliases = Map(název -> Set(překlady))
 export function appStops({ meta, stops, nodes, aliases = new Map() }) {
-  const info = new Map(); // id sloupku -> { types, heads }
+  const info = new Map(); // id sloupku -> { types, heads, lines }
   const lines = new Map();
   for (const node of nodes.values()) {
     for (const [ti, si, , , headsign] of node.rows) {
@@ -41,7 +41,8 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
       const [, ri, head] = node.trips[ti];
       const [line, type] = meta.routes[ri];
       let e = info.get(id);
-      if (!e) info.set(id, (e = { types: new Map(), heads: new Map() }));
+      if (!e) info.set(id, (e = { types: new Map(), heads: new Map(), lines: new Map() }));
+      add(e.lines, String(line));
       add(e.types, type);
       const to = titleCase(headsign ?? head ?? '');
       if (to) add(e.heads, to);
@@ -64,10 +65,11 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     if (!list) byName.set(key, (list = []));
     const at = [lat, lon];
     let c = list.find((x) => dist(x.at, at) <= MERGE_M);
-    if (!c) list.push((c = { key, at, name, other: new Set(), s: [] }));
+    if (!c) list.push((c = { key, at, name, other: new Set(), s: [], lines: new Map() }));
     for (const alt of aliases.get(rawName) ?? []) if (norm(alt) !== key) c.other.add(titleCase(alt));
     const e = info.get(id);
     const s = { g: [id], t: top(e.types, 1)[0], d: top(e.heads, 3), a: at };
+    for (const [ln, n] of e.lines) c.lines.set(ln, (c.lines.get(ln) ?? 0) + n);
     const p = platform ?? m?.[2];
     if (p) s.p = p;
     c.s.push(s);
@@ -85,6 +87,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
         const to = targets.find((x) => dist(x.at, c.at) <= MERGE_TOWN_M);
         if (!to) continue;
         to.s.push(...c.s);
+        for (const [ln, n] of c.lines) to.lines.set(ln, (to.lines.get(ln) ?? 0) + n);
         to.other.add(c.name);
         for (const alt of c.other) to.other.add(alt);
         list.splice(list.indexOf(c), 1);
@@ -106,6 +109,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
       }
       if (!best) continue;
       best.t.s.push(...c.s);
+      for (const [ln, n] of c.lines) best.t.lines.set(ln, (best.t.lines.get(ln) ?? 0) + n);
       best.t.other.add(c.name);
       for (const alt of c.other) best.t.other.add(alt);
       list.splice(list.indexOf(c), 1);
@@ -123,6 +127,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     c.s.sort((a, b) => String(a.p ?? '').localeCompare(String(b.p ?? ''), 'en', { numeric: true }) || a.g[0].localeCompare(b.g[0]));
     const node = { id, n: c.name, lat: mean(0), lon: mean(1), s: c.s };
     if (c.other.size) node.o = [...c.other];
+    if (c.lines.size) node.l = top(c.lines, 8);
     out.push(node);
   }
   return {

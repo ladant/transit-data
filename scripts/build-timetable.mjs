@@ -12,6 +12,8 @@
 //                      načítá se až pro mapu v detailu spoje
 // Časy jsou sekundy od začátku provozního dne (mohou přesáhnout 24 h), viz proxy/timetable/gtfs-time.js.
 import { readFile, writeFile, mkdir, rm, stat } from 'node:fs/promises';
+import { appendFileSync, mkdtempSync, readFileSync as readSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8, Unzip, UnzipInflate } from 'fflate';
@@ -179,12 +181,19 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     // grouped: true = řádky jsou seřazené po spojích (PID) – zpracuje se spoj po spoji (míň paměti); jinak
     // (Belgie: De Lijn i TEC mají řádky rozházené) se posbírají všechny řádky spojů v okně a zpracují na konci
     const grouped = feed.grouped === true;
+    // Nesetříděné řádky (De Lijn, TEC: miliony) se neskládají v paměti, ale odkládají na disk do souborů podle
+    // spoje a zpracují se po jednom souboru; paměť pak nezávisí na velikosti stop_times.txt.
+    const spill = grouped ? null : { dir: mkdtempSync(join(process.env.ODJEZDY_TMP || tmpdir(), 'stoptimes-')), bufs: new Array(TRIP_BUCKETS).fill('') };
+    const spillFlush = (b) => { if (spill.bufs[b]) { appendFileSync(join(spill.dir, `${b}.tsv`), spill.bufs[b]); spill.bufs[b] = ''; } };
+    const clean = (x) => String(x ?? '').replace(/[\t\r\n]+/g, ' ');
     const onRow = (st) => {
       if (!grouped) {
-        const t = trips.get(st.trip_id);
-        if (!t) return;
+        if (!trips.has(st.trip_id)) return;
         const dep = gtfsSeconds(st.departure_time) ?? gtfsSeconds(st.arrival_time);
-        if (dep !== null) t.st.push([st.stop_id, Number(st.stop_sequence), gtfsSeconds(st.arrival_time) ?? dep, dep, st.pickup_type === '1', st.drop_off_type === '1', st.stop_headsign]);
+        if (dep === null) return;
+        const b = bucketOf(st.trip_id);
+        spill.bufs[b] += `${clean(st.trip_id)}\t${clean(st.stop_id)}\t${Number(st.stop_sequence)}\t${gtfsSeconds(st.arrival_time) ?? dep}\t${dep}\t${st.pickup_type === '1' ? 1 : 0}\t${st.drop_off_type === '1' ? 1 : 0}\t${clean(st.stop_headsign)}\n`;
+        if (spill.bufs[b].length > 262_144) spillFlush(b);
         return;
       }
       if (st.trip_id !== curId) {
@@ -203,7 +212,25 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     if (feed.stopTimes) feed.stopTimes(onRow);
     else for (const st of table(f['stop_times.txt'], STOP_TIME_COLS)) onRow(st);
     flush();
-    if (!grouped) for (const [id, t] of trips) if (t.st?.length) finish(id, t);
+    if (!grouped) {
+      for (let b = 0; b < TRIP_BUCKETS; b++) {
+        spillFlush(b);
+        const file = join(spill.dir, `${b}.tsv`);
+        if (!existsSync(file)) continue;
+        const touched = new Set();
+        for (const line of readSync(file, 'utf8').split('\n')) {
+          if (!line) continue;
+          const [tid, sid, seq, arr, dep, pick, drop, head] = line.split('\t');
+          const t = trips.get(tid);
+          if (!t) continue;
+          t.st.push([sid, Number(seq), Number(arr), Number(dep), pick === '1', drop === '1', head]);
+          touched.add(tid);
+        }
+        rmSync(file);
+        for (const tid of touched) finish(tid, trips.get(tid));
+      }
+      rmSync(spill.dir, { recursive: true, force: true });
+    }
 
     function finish(tripId, t) {
       if (!t.st.length) return;
@@ -377,6 +404,7 @@ async function main() {
   built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;
   built.exploreOptions = config.explore;
   const res = await writeRegion(out, built);
+  console.log(`špička paměti procesu: ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`);
   console.log(`${regionId}: ${res.nodes} uzlů (${res.nodeMB} MB), ${res.shapes} tras (${res.shapeMB} MB), ${built.meta.services.length} služeb, ${Date.now() - t1} ms -> ${res.dir}`);
 }
 
