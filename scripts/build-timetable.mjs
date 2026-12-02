@@ -23,6 +23,7 @@ import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
 import { shapePath } from '../proxy/polyline.js';
 import { appStops } from './app-stops.mjs';
+import { markDetours } from './detours.mjs';
 import { appExplore, writeAppExplore } from './app-explore.mjs';
 export { TRIP_BUCKETS, bucketOf, safeId };
 
@@ -106,7 +107,7 @@ export function serviceMasks(files, base, days) {
 //           bez něj se bere files['stop_times.txt']. Řádky musí být seskupené po spojích (jak GTFS obvykle bývá).
 // node = podle čeho se zastávky dělí do souborů: sloupec uzlu (PID asw_node_id), nadřazená stanice, nebo název
 // (De Lijn nemá stanice). Je to jen dělení úložiště – aplikace se ptá na ID sloupků.
-export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW_DAYS }) {
+export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW_DAYS, detours = null }) {
   const base = addDays(localYmd(now, tz), -1);
   const services = []; // [[id, bits]]
   const svcIdx = new Map();
@@ -258,6 +259,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     }
   }
   for (const n of nodes.values()) n.rows.sort((a, b) => a[2] - b[2]);
+  if (detours) console.log(`${region}: odklony ${markDetours(tripsOut, nodes, stops, { routes, types: detours })} spojů`);
   return {
     meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes },
     stops,
@@ -398,7 +400,7 @@ async function main() {
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
   const t1 = Date.now();
-  const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days });
+  const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days, detours: Array.isArray(config.detours) ? config.detours : null });
   built.appStops = config.appStops === true;
   // EXPLORE_STOPS_PID apod.: jiná adresa seznamu zastávek (vlastní server místo testovací aplikace)
   built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;

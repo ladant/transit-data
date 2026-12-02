@@ -3,6 +3,7 @@
     "exploreStops": "https://ladant.github.io/odjezdy-test/data/stops-pid.json",
     "explore": { "name": "PID", "view": { "center": [14.43, 50.08], "zoom": 10 }, "alerts": "https://pid.cz/mimoradnosti/", "tidy": false },
     "name": "Praha a Středočeský kraj (PID)",
+    "detours": ["tram"],
     "tz": "Europe/Prague",
     "days": 14,
     "feeds": [
