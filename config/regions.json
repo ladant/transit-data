@@ -38,6 +38,7 @@
   },
   "be": {
     "appStops": true,
+    "detours": ["tram"],
     "name": "Belgie (SNCB, De Lijn, TEC, STIB)",
     "tz": "Europe/Brussels",
     "days": 14,

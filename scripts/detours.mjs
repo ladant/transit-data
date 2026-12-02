@@ -3,8 +3,8 @@
 // aspoň ve 15 % spojů linky (a aspoň ve 3). Spoj, který projíždí aspoň 3 zastávky mimo ni, je odklon; kratší
 // spoje po obvyklé trase (vložené, zkrácené) odklon nejsou, protože žádné cizí zastávky nemají.
 // Zatím jen tramvaje (config.detours: ["tram"]): autobusy a vlaky mají mnoho legitimních větví.
-// Označí se: osa spoje trip[6] = indexy zastávek mimo obvyklou trasu; tabule node.trips[i][5] = seq zastávek
-// TOHOTO uzlu mimo obvyklou trasu (štítek „jede jinudy“ se ukáže jen u zastávky, která na obvyklé trase není).
+// Označí se: osa spoje trip[6] = indexy zastávek mimo obvyklou trasu; tabule node.trips[i][5] = seq všech zastávek
+// spoje mimo obvyklou trasu (štítek „jede jinudy“ se ukáže u zastávky, od které dál je v trase něco neobvyklého).
 const SHARE = 0.15;
 const MIN_TRIPS = 3;
 const MIN_OFF = 3;
@@ -45,12 +45,11 @@ export function markDetours(tripsOut, nodes, stops, { routes = [], types = null 
       flagged.set(id, off.map((i) => [nodeOf(rec[4][i][0]), rec[4][i][1]]));
     }
   }
-  for (const [nodeId, n] of nodes) {
+  for (const n of nodes.values()) {
     for (const t of n.trips) {
       const offs = flagged.get(t[0]);
       if (!offs) continue;
-      const seqs = offs.filter((x) => x[0] === nodeId).map((x) => x[1]);
-      if (seqs.length) t[5] = seqs;
+      t[5] = offs.map((x) => x[1]);
     }
   }
   return flagged.size;
