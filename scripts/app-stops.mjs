@@ -86,6 +86,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
       for (const c of [...list]) {
         const to = targets.find((x) => dist(x.at, c.at) <= MERGE_TOWN_M);
         if (!to) continue;
+        for (const s of c.s) s.n ??= c.name;
         to.s.push(...c.s);
         for (const [ln, n] of c.lines) to.lines.set(ln, (to.lines.get(ln) ?? 0) + n);
         to.other.add(c.name);
@@ -108,6 +109,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
         if (d <= STATION_M && (!best || d < best.d)) best = { t, d };
       }
       if (!best) continue;
+      for (const s of c.s) s.n ??= c.name;
       best.t.s.push(...c.s);
       for (const [ln, n] of c.lines) best.t.lines.set(ln, (best.t.lines.get(ln) ?? 0) + n);
       best.t.other.add(c.name);

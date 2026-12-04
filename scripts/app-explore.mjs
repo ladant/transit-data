@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { encode } from '../proxy/polyline.js';
 import { titleCase } from '../proxy/timetable/names.js';
 import { bucketOf } from '../proxy/timetable/buckets.js';
+import { createSpots } from './explore-spots.mjs';
 
 const GRID = [0.1, 0.15];
 const TILE_MAX_GZIP = 200_000;
@@ -73,6 +74,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const heads = new Interner();
   const events = new Map(); // uzel -> [devítice za sebou]
   const kinds = new Map();
+  const spots = createSpots(); // místa částí uzlu (scripts/explore-spots.mjs)
   const variants = new Map(); // linka|tvar nebo uzly -> počet spojů
   const label = (id) => byStop.get(id)?.n ?? clean(stops[id]?.[0] ?? '');
 
@@ -99,6 +101,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
         const m = Math.floor(dep / 60);
         const f = (i < last ? 1 : 0) | (i > 0 ? 2 : 0);
         kinds.set(node.id, (kinds.get(node.id) ?? 0) | bit);
+        spots.mark(stopId, node, bit);
         let ev = events.get(node.id);
         if (!ev) events.set(node.id, (ev = []));
         ev.push(m, Math.max(0, m - Math.floor(arr / 60)), ri, head, origin, svc, f, Math.max(0, m - first), Math.max(0, end - m));
@@ -133,7 +136,8 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
     const d = [];
     for (const node of list) {
       const ev = events.get(node.id);
-      s.push([node.id, node.n, node.lat, node.lon, kinds.get(node.id) ?? 0]);
+      const where = spots.field(node);
+      s.push([node.id, node.n, node.lat, node.lon, kinds.get(node.id) ?? 0, ...(where ? [where] : [])]);
       const order = Array.from({ length: ev.length / 9 }, (_, i) => i * 9)
         .sort((a, b) => ev[a] - ev[b] || ev[a + 2] - ev[b + 2] || ev[a + 3] - ev[b + 3] || ev[a + 5] - ev[b + 5]);
       const flat = [];
