@@ -23,22 +23,37 @@ export function markDetours(tripsOut, nodes, stops, { routes = [], types = null 
       if (!r) byRoute.set(rec[0], (r = { total: 0, patterns: new Map() }));
       r.total++;
       const p = r.patterns.get(key);
-      if (p) p.n++; else r.patterns.set(key, { n: 1, nodes: new Set(ns) });
+      if (p) p.n++; else r.patterns.set(key, { n: 1, nodes: new Set(ns), ends: [ns[0], ns.at(-1)] });
     }
   }
   const regular = new Map();
+  const termini = new Map(); // linka -> konečné obvyklých tras
   for (const [route, r] of byRoute) {
     const set = new Set();
-    for (const p of r.patterns.values()) if (p.n >= MIN_TRIPS && p.n >= r.total * SHARE) for (const n of p.nodes) set.add(n);
+    const ends = new Set();
+    for (const p of r.patterns.values()) if (p.n >= MIN_TRIPS && p.n >= r.total * SHARE) { for (const n of p.nodes) set.add(n); for (const n of p.ends) ends.add(n); }
     regular.set(route, set);
+    termini.set(route, ends);
   }
   const flagged = new Map(); // spoj -> [[uzel, seq], …]
   for (const bucket of tripsOut) {
     for (const [id, rec] of Object.entries(bucket)) {
       const set = regular.get(rec[0]);
       if (!set?.size || !rec[4]?.length) continue;
-      const off = [];
-      rec[4].forEach((s, i) => { if (!set.has(nodeOf(s[0]))) off.push(i); });
+      const all = [];
+      rec[4].forEach((s, i) => { if (!set.has(nodeOf(s[0]))) all.push(i); });
+      // Prodloužení za obvyklou konečnou (do vozovny, z vozovny) není jízda jinudy: cíl to říká a zbytek trasy je
+      // obvyklý (test 4. 12.: tramvaj 3 do Vozovny Kobylisy měla štítek kvůli dvěma zastávkám za Kobylisy).
+      // Vynechá se úsek mimo trasu na konci spoje, který začíná hned za obvyklou konečnou, a na začátku, který na ni končí.
+      const ends = termini.get(rec[0]);
+      const last = rec[4].length - 1;
+      const runs = [];
+      for (const i of all) { if (runs.length && runs.at(-1).at(-1) === i - 1) runs.at(-1).push(i); else runs.push([i]); }
+      const off = runs.filter((run) => {
+        const tail = run.at(-1) === last && run[0] > 0 && ends.has(nodeOf(rec[4][run[0] - 1][0]));
+        const head = run[0] === 0 && run.at(-1) < last && ends.has(nodeOf(rec[4][run.at(-1) + 1][0]));
+        return !tail && !head;
+      }).flat();
       if (off.length < MIN_OFF) continue;
       if (rec.length < 6) rec[5] = null; // místo pro trasu (shape), ať se indexy nepletou
       rec[6] = off;
