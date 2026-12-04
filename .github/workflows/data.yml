@@ -45,6 +45,14 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         with: { node-version: '22' }
 
+      # koleje z OpenStreetMap (tvary vlaků SNCB): stahují se nejvýš jednou za týden, mezi běhy zůstávají v cache
+      - uses: actions/cache@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          path: data/cache/rail-*.json
+          key: rail-${{ github.run_id }}
+          restore-keys: rail-
+
       - name: Sestavit a vydat
         if: steps.gate.outputs.run == 'true'
         env:

@@ -22,6 +22,8 @@ import { routeType } from '../proxy/format.js';
 import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
 import { shapePath } from '../proxy/polyline.js';
+import { createHash } from 'node:crypto';
+import { loadRailNet, railShape } from './rail-shapes.mjs';
 import { appStops } from './app-stops.mjs';
 import { markDetours } from './detours.mjs';
 import { appExplore, writeAppExplore } from './app-explore.mjs';
@@ -103,11 +105,12 @@ export function serviceMasks(files, base, days) {
 
 // ---------- sestavení regionu z jednoho nebo víc GTFS ----------
 // feeds: [{ prefix: '' | 'sncb:', node: 'asw_node_id' | 'parent_station' | 'name', files: { 'stops.txt': text, … },
+//           railShapes?: true (vlaky bez tvarů: trasa po kolejích z OSM, railNet z scripts/rail-shapes.mjs),
 //           stopTimes?: (onRow) => void, shapes?: (onRow) => void }]  shapes = průběžné čtení shapes.txt (De Lijn 310 MB)  stopTimes = průběžné čtení velkého stop_times.txt (De Lijn má 1,7 GB);
 //           bez něj se bere files['stop_times.txt']. Řádky musí být seskupené po spojích (jak GTFS obvykle bývá).
 // node = podle čeho se zastávky dělí do souborů: sloupec uzlu (PID asw_node_id), nadřazená stanice, nebo název
 // (De Lijn nemá stanice). Je to jen dělení úložiště – aplikace se ptá na ID sloupků.
-export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW_DAYS, detours = null }) {
+export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW_DAYS, detours = null, railNet = null }) {
   const base = addDays(localYmd(now, tz), -1);
   const services = []; // [[id, bits]]
   const svcIdx = new Map();
@@ -117,6 +120,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   const tripsOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
   const shapesOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
   let shapeCount = 0;
+  const railPatterns = new Map(); // pořadí zastávek -> ID tvaru po kolejích (null = nepovedlo se)
   const aliases = new Map(); // název zastávky -> překlady (Belgie: francouzsky i nizozemsky)
 
   for (const feed of feeds) {
@@ -240,6 +244,22 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       const timeline = t.st.filter((s) => !(s[4] && s[5])).map((s) => [P + s[0], s[1], s[2], s[3]]);
       const rec = [t.route, t.head, t.name, t.svc, timeline];
       if (t.shape && hasShape.has(t.shape)) rec.push(P + t.shape);
+      else if (feed.railShapes && railNet && routes[t.route]?.[1] === 'train') {
+        // vlak bez tvaru: po kolejích přes jeho zastávky, jeden tvar na každé pořadí zastávek
+        const key = timeline.map((s) => s[0]).join('>');
+        if (!railPatterns.has(key)) {
+          const pts = timeline.map((s) => stops[s[0]]).filter((x) => Number.isFinite(x?.[3]) && Number.isFinite(x?.[4])).map((x) => [x[3], x[4]]);
+          const path = pts.length > 1 ? railShape(railNet, pts) : null;
+          let sid = null;
+          if (path) {
+            sid = `${P}osm:${createHash('sha1').update(key).digest('hex').slice(0, 12)}`;
+            shapesOut[bucketOf(sid)][sid] = shapePath(path);
+            shapeCount++;
+          }
+          railPatterns.set(key, sid);
+        }
+        if (railPatterns.get(key)) rec.push(railPatterns.get(key));
+      }
       tripsOut[bucketOf(id)][id] = rec;
       const last = t.st.length - 1;
       t.st.forEach((s, i) => {
@@ -396,11 +416,14 @@ async function main() {
     const buf = opt('in') && config.feeds.length === 1 ? await readFile(opt('in'))
       : await loadZip(...pickSource(feed, process.env), join(root, 'data', 'cache', `${feed.id}.zip`));
     const { files, stopTimes, shapes } = readGtfsZip(buf);
-    feeds.push({ prefix: feed.prefix ?? '', node: feed.node, grouped: feed.grouped, files, stopTimes, shapes });
+    feeds.push({ prefix: feed.prefix ?? '', node: feed.node, grouped: feed.grouped, railShapes: feed.railShapes === true, files, stopTimes, shapes });
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
+  // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek
+  const railNet = config.railBbox && config.feeds.some((f) => f.railShapes) && !process.env.NO_RAIL_SHAPES
+    ? await loadRailNet(config.railBbox, join(root, 'data', 'cache', `rail-${regionId}.json`)) : null;
   const t1 = Date.now();
-  const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days, detours: Array.isArray(config.detours) ? config.detours : null });
+  const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days, detours: Array.isArray(config.detours) ? config.detours : null, railNet });
   built.appStops = config.appStops === true;
   // EXPLORE_STOPS_PID apod.: jiná adresa seznamu zastávek (vlastní server místo testovací aplikace)
   built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;

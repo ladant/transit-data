@@ -39,6 +39,7 @@
   "be": {
     "appStops": true,
     "detours": ["tram"],
+    "railBbox": [49.45, 2.5, 51.55, 6.45],
     "name": "Belgie (SNCB, De Lijn, TEC, STIB)",
     "tz": "Europe/Brussels",
     "days": 14,
@@ -53,6 +54,7 @@
         "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/nmbssncb/static",
         "prefix": "",
         "node": "parent_station",
+        "railShapes": true,
         "license": "CC BY 4.0",
         "attribution": "Source: NMBS-SNCB – Open Data"
       },

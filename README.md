@@ -9,5 +9,6 @@ Tohle repo se generuje skriptem `deploy/data-repo/prepare.sh` z repa aplikace �
 
 - Praha a Středočeský kraj: PID (ROPID), data.pid.cz, CC BY 4.0
 - Belgie: NMBS-SNCB, De Lijn, LETEC (TEC), STIB-MIVB přes Belgian Mobility Open Data Portal, CC BY 4.0
+- Tvary tras vlaků SNCB (SNCB je v datech nemá): dopočítané po kolejích z OpenStreetMap, © přispěvatelé OpenStreetMap, ODbL
 
 Data jsou přepočítaná do vlastního formátu; poskytovatelé za ně v této podobě neručí.
