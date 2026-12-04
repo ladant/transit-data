@@ -63,10 +63,10 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const routes = [];
   const routeIdx = new Map(); // linka|druh|noční -> index (stejná linka u víc záznamů routes.txt jen jednou)
   const useRoute = (i) => {
-    const [line, type, night, color = ''] = meta.routes[i];
+    const [line, type, night, color = '', text = ''] = meta.routes[i];
     const key = `${line}|${type}|${night ? 1 : 0}`;
     let r = routeIdx.get(key);
-    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, color]); routeIdx.set(key, r); }
+    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, color, text]); routeIdx.set(key, r); }
     return r;
   };
   const masks = meta.services.map(([, bits]) => maskB64(bits));

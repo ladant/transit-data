@@ -128,9 +128,9 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       services.push([P + id, m.join('')]);
     }
     const routeIdx = new Map();
-    for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night', 'route_color'])) {
+    for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night', 'route_color', 'route_text_color'])) {
       routeIdx.set(r.route_id, routes.length);
-      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase()]);
+      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase(), (r.route_text_color || '').toUpperCase()]);
     }
     for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;
