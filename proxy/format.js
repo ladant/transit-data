@@ -8,6 +8,7 @@
 //   departures: [{
 //     stop: "U1040Z1P",                // ID sloupku, ze kterého spoj jede
 //     platform: "A" | null,
+//     platformTrack: true,               // jen když platform je číslo koleje (Belgie), ne nástupiště
 //     line: "4",
 //     type: "tram" | "metro" | "bus" | "train" | "trolleybus" | "ferry" | "funicular" | "other",
 //     trip: "24_9985_261128" | null,   // ID konkrétního spoje v daný den (Golemio trip.id)

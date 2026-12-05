@@ -139,7 +139,8 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;
       const node = feed.node === 'name' ? `n-${slug(s.stop_name)}` : (feed.node && s[feed.node]) || s.parent_station || s.stop_id;
-      stops[P + s.stop_id] = [s.stop_name, s.platform_code || null, P + node, round5(s.stop_lat), round5(s.stop_lon)];
+      // 6. položka: 1 = platform_code je číslo koleje (feed s tracks: true, SNCB), jinak nástupiště
+      stops[P + s.stop_id] = [s.stop_name, s.platform_code || null, P + node, round5(s.stop_lat), round5(s.stop_lon), ...(feed.tracks ? [1] : [])];
     }
     if (f['translations.txt']) {
       for (const r of table(f['translations.txt'], ['table_name', 'field_name', 'language', 'translation', 'field_value'])) {
@@ -416,7 +417,7 @@ async function main() {
     const buf = opt('in') && config.feeds.length === 1 ? await readFile(opt('in'))
       : await loadZip(...pickSource(feed, process.env), join(root, 'data', 'cache', `${feed.id}.zip`));
     const { files, stopTimes, shapes } = readGtfsZip(buf);
-    feeds.push({ prefix: feed.prefix ?? '', node: feed.node, grouped: feed.grouped, railShapes: feed.railShapes === true, files, stopTimes, shapes });
+    feeds.push({ prefix: feed.prefix ?? '', node: feed.node, grouped: feed.grouped, railShapes: feed.railShapes === true, tracks: feed.tracks === true, files, stopTimes, shapes });
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
   // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek
