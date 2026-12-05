@@ -1,10 +1,12 @@
 // Seznam zastávek pro telefon z právě sestaveného jízdního řádu – pro regiony, které nemají vlastní seznam
 // jako PID (scripts/build-stops.mjs). Formát je stejný, aplikace rozdíl nepozná:
-//   { v:2, region, generatedAt, nodes: [{ id, n, o?, lat, lon, s: [{ g:[id], t, d:[směry], p?, a:[lat, lon] }] }], lines }
+//   { v:2, region, generatedAt, nodes: [{ id, n, o?, lat, lon, x?, s: [{ g:[id], t, d:[směry], p?, a:[lat, lon] }] }], lines }
+//   x = místa uzlu (explore-spots.mjs placesOf), když stojí na víc místech
 // Uzel = sloupky stejného názvu do MERGE_M od sebe napříč dopravci (nádraží SNCB a zastávka De Lijn před ním).
 // ID uzlu je číslo z názvu a hrubé polohy, aby oblíbené zastávky přežily denní sestavení.
 
 import { titleCase } from '../proxy/timetable/names.js';
+import { placesOf } from './explore-spots.mjs';
 
 const MERGE_M = 350;
 const MERGE_TOWN_M = 300; // název s obcí navíc: jen blízko sebe
@@ -130,6 +132,8 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     const node = { id, n: c.name, lat: mean(0), lon: mean(1), s: c.s };
     if (c.other.size) node.o = [...c.other];
     if (c.lines.size) node.l = top(c.lines, 8);
+    const x = placesOf(node); // místa uzlu, která stojí jinde (nádraží a autobusy před ním)
+    if (x) node.x = x;
     out.push(node);
   }
   return {

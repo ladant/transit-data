@@ -12,8 +12,9 @@ export const SAME_M = 60;
 
 const meters = (a, b) => Math.hypot((a[0] - b[0]) * 111_200, (a[1] - b[1]) * 111_200 * Math.cos((a[0] * Math.PI) / 180));
 
-// části uzlu -> místa [{ at: [lat, lon], name, ids: [gtfsId…] }]
-export function spotsOf(node) {
+// části uzlu -> místa [{ at: [lat, lon], name, ids: [gtfsId…], types: [druh…] }]
+// merge = false: místa s různým názvem se neslučují ani blízko sebe (mapa v hledání: nádraží a autobusy před ním zvlášť)
+export function spotsOf(node, { merge = true } = {}) {
   const groups = new Map(); // název -> části
   for (const part of node.s ?? []) {
     if (!Array.isArray(part.a) || !Number.isFinite(part.a[0])) continue;
@@ -36,7 +37,7 @@ export function spotsOf(node) {
   }
   const center = (c) => [c.parts.reduce((s, p) => s + p.a[0], 0) / c.parts.length, c.parts.reduce((s, p) => s + p.a[1], 0) / c.parts.length];
   // různé názvy na stejném místě: jedno místo (název toho s víc nástupišti)
-  for (let i = 0; i < spots.length; i++) {
+  for (let i = 0; merge && i < spots.length; i++) {
     for (let j = spots.length - 1; j > i; j--) {
       if (meters(center(spots[i]), center(spots[j])) <= SAME_M) {
         if (spots[j].parts.length > spots[i].parts.length) spots[i].name = spots[j].name;
@@ -45,8 +46,19 @@ export function spotsOf(node) {
       }
     }
   }
-  spots = spots.map((c) => ({ at: center(c), name: c.name, ids: c.parts.flatMap((p) => p.g) }));
+  spots = spots.map((c) => ({ at: center(c), name: c.name, ids: c.parts.flatMap((p) => p.g), types: [...new Set(c.parts.map((p) => p.t ?? 'bus'))] }));
   return spots;
+}
+
+// Místa uzlu pro aplikaci (node.x: vzdálenost, název v záhlaví podle polohy, body v mapě hledání):
+// [[lat, lon, název, druhy („train,bus“)]…], jen když jsou aspoň dvě. Uzel spojuje i zastávky, které stojí jinde
+// (Brugge: nádraží a autobusy De Lijn 130 m od něj, Etterbeek: vlak, STIB, De Lijn) – v mapě musí být každá vidět,
+// ať nikdo nemyslí, že od vlaku autobus nejezdí. Druhy: bod autobusů u nádraží se nekreslí jako vlak.
+export function placesOf(node) {
+  const sp = spotsOf(node, { merge: false });
+  if (sp.length < 2) return undefined;
+  const r5 = (x) => Math.round(x * 1e5) / 1e5;
+  return sp.map((s) => [r5(s.at[0]), r5(s.at[1]), s.name, s.types.join(',')]);
 }
 
 // Sběr při sestavení: mark(id zastávky, uzel, bit druhu) u každého odjezdu, field(uzel) = 6. položka dlaždice nebo undefined
