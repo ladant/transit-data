@@ -9,6 +9,8 @@
 //     stop: "U1040Z1P",                // ID sloupku, ze kterého spoj jede
 //     platform: "A" | null,
 //     platformTrack: true,               // jen když platform je číslo koleje (Belgie), ne nástupiště
+//     platformLive: true,                // nástupiště / kolej hlášené živě (feed, tabule odjezdů), ne z řádu
+//     trackNo: "5",                      // kolej, když zdroj dá nástupiště i kolej (aplikace ukáže „3/5“)
 //     line: "4",
 //     type: "tram" | "metro" | "bus" | "train" | "trolleybus" | "ferry" | "funicular" | "other",
 //     trip: "24_9985_261128" | null,   // ID konkrétního spoje v daný den (Golemio trip.id)

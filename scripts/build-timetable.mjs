@@ -1,7 +1,7 @@
 // Sestaví jízdní řád regionu z GTFS do souborů, ze kterých proxy počítá odjezdy (bez dotazů na dopravce).
 //   node scripts/build-timetable.mjs [region] [--in soubor.zip] [--out data/tt]
 // Regiony a jejich zdroje jsou v config/regions.json. Výstup (data/tt/<region>/):
-//   meta.json          { v, region, tz, built, base: "YYYYMMDD", days, services: [[id, "0110…"]], routes: [[linka, druh, noční]] }
+//   meta.json          { v, region, tz, built, base: "YYYYMMDD", days, services: [[id, "0110…"]], routes: [[linka, druh, noční, barva, barva textu, ID linky v dopravci]] }
 //                      services: bit pro každý den od `base` (včetně včerejška kvůli spojům po půlnoci)
 //   stops.json         { idSloupku: [název, nástupiště, uzel, lat, lon] }
 //   nodes/<uzel>.json  { stops: [id…], trips: [[idSpoje, linka(i), cíl, služba(i), název]], rows: [[spoj(i), sloupek(i), odjezd(s), pořadí, cíl?]] }
@@ -134,7 +134,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     const routeIdx = new Map();
     for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night', 'route_color', 'route_text_color'])) {
       routeIdx.set(r.route_id, routes.length);
-      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase(), (r.route_text_color || '').toUpperCase()]);
+      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase(), (r.route_text_color || '').toUpperCase(), P + r.route_id]);
     }
     for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;

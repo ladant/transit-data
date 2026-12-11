@@ -43,7 +43,7 @@
     "name": "Belgie (SNCB, De Lijn, TEC, STIB)",
     "tz": "Europe/Brussels",
     "days": 14,
-    "note": "Belgian Mobility Open Data Portal (CC BY 4.0). Bez klíče 100 dotazů/den (jen na zkoušení), s BMC_API_KEY 12 000/den: 3 feedy po 60 s = 4 320/den. ID spojů a zastávek mají předponu gt:/gs:<dopravce>: (kromě STIB). STIB nemá GTFS-RT (jen JSON čekací doby) – zatím jen podle řádu. stop_times.txt belgických feedů nejsou seřazené po spojích (bez grouped: true se sbírají v paměti, jen spoje v okně).",
+    "note": "Belgian Mobility Open Data Portal (CC BY 4.0). Bez klíče 100 dotazů/den (jen na zkoušení), s BMC_API_KEY 12 000/den: 3 feedy po 60 s = 4 320/den. ID spojů a zastávek mají předponu gt:/gs:<dopravce>: (kromě STIB). STIB nemá GTFS-RT (jen JSON čekací doby a polohy bez čísla spoje); vozy se spoji (GTFS-RT) počítá MobilityTwin.Brussels (ULB), MOBILITYTWIN_TOKEN. stop_times.txt belgických feedů nejsou seřazené po spojích (bez grouped: true se sbírají v paměti, jen spoje v okně).",
     "feeds": [
       {
         "id": "be-nmbssncb",
@@ -132,6 +132,57 @@
         },
         "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/tec/rt/trip-update?format=protobuf",
         "every": 60
+      },
+      {
+        "id": "be-sncb-al",
+        "kind": "alert",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/nmbssncb/rt/alert?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/nmbssncb/rt/alert?format=protobuf",
+        "every": 300
+      },
+      {
+        "id": "be-delijn-al",
+        "kind": "alert",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/rt/alert?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/delijn/rt/alert?format=protobuf",
+        "every": 300
+      },
+      {
+        "id": "be-tec-al",
+        "kind": "alert",
+        "url": "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/tec/rt/alert?format=protobuf",
+        "headers": {
+          "bmc-partner-key": "${BMC_API_KEY}"
+        },
+        "anonUrl": "https://api-management-discovery-production.azure-api.net/api/gtfs/feed/tec/rt/alert?format=protobuf",
+        "every": 300
+      },
+      {
+        "id": "be-stib-tu",
+        "url": "https://api.mobilitytwin.brussels/stib/gtfs-rt-trip-update",
+        "headers": {
+          "Authorization": "Bearer ${MOBILITYTWIN_TOKEN}"
+        },
+        "prefix": "stib:",
+        "lag": 55,
+        "every": 30
+      },
+      {
+        "id": "be-stib-vp",
+        "url": "https://api.mobilitytwin.brussels/stib/gtfs-rt-vehicle-position",
+        "headers": {
+          "Authorization": "Bearer ${MOBILITYTWIN_TOKEN}"
+        },
+        "prefix": "stib:",
+        "matched": true,
+        "lag": 55,
+        "every": 30
       }
     ]
   }
