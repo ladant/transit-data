@@ -122,6 +122,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   let shapeCount = 0;
   const railPatterns = new Map(); // pořadí zastávek -> ID tvaru po kolejích (null = nepovedlo se)
   const aliases = new Map(); // název zastávky -> překlady (Belgie: francouzsky i nizozemsky)
+  const nlNames = new Map(); // název zastávky -> nizozemský název (aplikace v nizozemštině ukáže ten)
 
   for (const feed of feeds) {
     const P = feed.prefix ?? '';
@@ -147,6 +148,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
         if (r.table_name !== 'stops' || r.field_name !== 'stop_name' || !r.field_value || !['fr', 'nl'].includes(r.language)) continue;
         if (!aliases.has(r.field_value)) aliases.set(r.field_value, new Set());
         aliases.get(r.field_value).add(r.translation);
+        if (r.language === 'nl' && !nlNames.has(r.field_value)) nlNames.set(r.field_value, r.translation);
       }
     }
     const trips = new Map();
@@ -289,6 +291,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     shapes: shapesOut,
     shapeCount,
     aliases,
+    nlNames,
   };
 }
 

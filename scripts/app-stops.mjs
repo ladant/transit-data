@@ -21,6 +21,25 @@ const dist = (a, b) => {
 
 const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+// Bruselské obce (fr / nl): TEC a De Lijn je dávají do názvu („Ixelles Luxembourg“, „Elsene Triomf“), STIB a SNCB ne.
+// V Bruselu je obec v názvu zbytečná (rozhodnuto 11. 12. podle zpětné vazby), zůstává jen jako hledané slovo (node.o).
+const BRUSSELS_COMMUNES = ['anderlecht', 'auderghem', 'oudergem', 'berchem sainte agathe', 'sint agatha berchem', 'bruxelles', 'brussel', 'etterbeek', 'evere', 'forest', 'vorst', 'ganshoren', 'ixelles', 'elsene', 'jette', 'koekelberg', 'molenbeek saint jean', 'sint jans molenbeek', 'saint gilles', 'sint gillis', 'saint josse ten noode', 'sint joost ten node', 'schaerbeek', 'schaarbeek', 'uccle', 'ukkel', 'watermael boitsfort', 'watermaal bosvoorde', 'woluwe saint lambert', 'sint lambrechts woluwe', 'woluwe saint pierre', 'sint pieters woluwe'];
+const BRUSSELS_BOX = { lat: [50.76, 50.92], lon: [4.24, 4.48] };
+// zbytek po obci, který bez ní nic neříká („Brussel Zuid“, „Ixelles Gare“): obec se nechá
+const NEEDS_COMMUNE = new Set(['zuid', 'noord', 'oost', 'west', 'midi', 'nord', 'sud', 'est', 'ouest', 'centraal', 'central', 'centrale', 'station', 'gare', 'airport', 'luchthaven', 'aeroport', 'centre', 'centrum', 'kerk', 'eglise', 'markt', 'place', 'plein', 'park', 'parc']);
+export function withoutCommune(name, lat, lon) {
+  if (lat < BRUSSELS_BOX.lat[0] || lat > BRUSSELS_BOX.lat[1] || lon < BRUSSELS_BOX.lon[0] || lon > BRUSSELS_BOX.lon[1]) return name;
+  const tokens = [...name.matchAll(/[^\s-]+/g)];
+  const key = norm(name);
+  for (const c of BRUSSELS_COMMUNES) {
+    if (!key.startsWith(`${c} `)) continue;
+    const rest = tokens[c.split(' ').length]?.index !== undefined ? name.slice(tokens[c.split(' ').length].index) : '';
+    if (norm(rest).length < 3 || NEEDS_COMMUNE.has(norm(rest))) return name;
+    return rest;
+  }
+  return name;
+}
+
 // De Lijn má u některých stanic nástupiště jen v názvu: „… perron 4“
 const PLATFORM = /\s+(perron|quai)\s+(\w{1,3})$/i;
 
@@ -34,7 +53,7 @@ const top = (counts, n) => [...counts].sort((a, b) => b[1] - a[1]).slice(0, n).m
 const add = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 
 // built = výsledek buildRegion; aliases = Map(název -> Set(překlady))
-export function appStops({ meta, stops, nodes, aliases = new Map() }) {
+export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = new Map() }) {
   const info = new Map(); // id sloupku -> { types, heads, lines }
   const lines = new Map();
   for (const node of nodes.values()) {
@@ -61,7 +80,12 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
   for (const id of ids) {
     const [rawName, platform, , lat, lon] = stops[id];
     const m = rawName.match(PLATFORM);
-    const name = titleCase(m ? rawName.slice(0, m.index) : rawName);
+    let name = titleCase(m ? rawName.slice(0, m.index) : rawName).replace(/\s+(mivb\/stib|stib\/mivb)$/i, ''); // De Lijn: „Anderlecht Eloy Mivb/Stib“ = zastávka STIB
+    let stripped = null;
+    if (!info.get(id).types.has('train')) {
+      const short = withoutCommune(name, lat, lon);
+      if (short !== name) { stripped = name; name = short; }
+    }
     const key = norm(name) || id;
     let list = byName.get(key);
     if (!list) byName.set(key, (list = []));
@@ -69,6 +93,9 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     let c = list.find((x) => dist(x.at, at) <= MERGE_M);
     if (!c) list.push((c = { key, at, name, other: new Set(), s: [], lines: new Map() }));
     for (const alt of aliases.get(rawName) ?? []) if (norm(alt) !== key) c.other.add(titleCase(alt));
+    const nl = nlNames.has(rawName) ? titleCase(nlNames.get(rawName)) : null;
+    if (nl && norm(nl) !== key && !c.nl) c.nl = nl; // první zastávka s překladem dá nizozemský název uzlu
+    if (stripped) c.other.add(stripped); // „Ixelles Luxembourg“ se dál najde hledáním
     const e = info.get(id);
     const s = { g: [id], t: top(e.types, 1)[0], d: top(e.heads, 3), a: at };
     for (const [ln, n] of e.lines) c.lines.set(ln, (c.lines.get(ln) ?? 0) + n);
@@ -131,6 +158,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map() }) {
     c.s.sort((a, b) => String(a.p ?? '').localeCompare(String(b.p ?? ''), 'en', { numeric: true }) || a.g[0].localeCompare(b.g[0]));
     const node = { id, n: c.name, lat: mean(0), lon: mean(1), s: c.s };
     if (c.other.size) node.o = [...c.other];
+    if (c.nl) node.nl = c.nl; // název v nizozemštině (n je francouzsky): aplikace v nizozemštině ukáže ten
     if (c.lines.size) node.l = top(c.lines, 8);
     const x = placesOf(node); // místa uzlu, která stojí jinde (nádraží a autobusy před ním)
     if (x) node.x = x;
