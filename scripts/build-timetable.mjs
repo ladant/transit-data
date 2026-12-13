@@ -10,6 +10,9 @@
 //                      osa spoje; bez technických bodů (bez nástupu i výstupu); tvar = ID trasy v shapes/
 //   shapes/<kbelík>.json { idTvaru: encoded polyline }  trasa linky z shapes.txt (zjednodušená ~4 m, proxy/polyline.js),
 //                      načítá se až pro mapu v detailu spoje
+//   extras/<koš>.json  dopravce spoje, pokračování vozu a čekání na přípoj (trip-extras.mjs)
+//   links.json         { trains: { idSpojePID: [[idCelostátního, dny, { pořadíPID: pořadí }]] }, twins: [[[idSpoje, dny]…]] }
+//                      kam patří živá data: vlak PID sloučený do celostátního; varianty téhož spoje JMK v jiné dny (jen když něco je)
 // Časy jsou sekundy od začátku provozního dne (mohou přesáhnout 24 h), viz proxy/timetable/gtfs-time.js.
 import { readFile, writeFile, mkdir, rm, stat } from 'node:fs/promises';
 import { appendFileSync, mkdtempSync, readFileSync as readSync, rmSync, existsSync } from 'node:fs';
@@ -18,13 +21,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8, Unzip, UnzipInflate } from 'fflate';
 import { gtfsSeconds, localYmd, addDays, dayDiff } from '../proxy/timetable/gtfs-time.js';
-import { routeType } from '../proxy/format.js';
+import { routeType, withoutPlatform, PLATFORM_SUFFIX } from '../proxy/format.js';
 import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
+import { czechName } from '../proxy/timetable/names.js';
 import { shapePath } from '../proxy/polyline.js';
 import { createHash } from 'node:crypto';
 import { loadRailNet, railShape } from './rail-shapes.mjs';
 import { appStops } from './app-stops.mjs';
+import { packStops } from '../proxy/stops-pack.js';
+import { createExtras } from './trip-extras.mjs';
+import { resolveRegion } from '../proxy/timetable/regions.js';
 import { markDetours } from './detours.mjs';
 import { appExplore, writeAppExplore } from './app-explore.mjs';
 export { TRIP_BUCKETS, bucketOf, safeId };
@@ -103,8 +110,24 @@ export function serviceMasks(files, base, days) {
   return masks;
 }
 
+// Linky, které se ze zdroje neberou, aby spoje nebyly dvakrát (tabule i hledání); null = berou se všechny.
+// skipRoutes (plný feed Oběhů): linky, které už má zkrácený, a linky převzaté z dat PID a IDS JMK (spoje „…:overlay:…“),
+// ty máme přímo od nich. Zbude MHD Plzeň a Olomouc, Zlínský kraj a FlixBus, které zkrácený feed vynechává.
+export function skippedRoutes(files, { skipRoutes, skipLicences, skipLines }) {
+  if (!skipRoutes && !skipLicences) return null;
+  const out = new Set(skipRoutes ?? []);
+  // skipLicences: linky, které má PID pod stejnou licencí CIS (ověřeno 13. 12.: všechny jejich zastávky PID obsluhuje)
+  if (skipLicences) for (const r of table(files['routes.txt'], ['route_id'])) if (skipLicences.has(r.route_id.split(':')[2])) out.add(r.route_id);
+  // skipLines: část jihomoravských linek přepracovanou podobu nemá – pozná se podle licence CIS (72, 73) a čísla linky v KORDIS
+  if (skipLines) for (const r of table(files['routes.txt'], ['route_id', 'route_short_name'])) if (skipLines.licence.test(r.route_id.split(':')[2] ?? '') && skipLines.names.has(r.route_short_name)) out.add(r.route_id);
+  if (skipRoutes) for (const t of table(files['trips.txt'], ['trip_id', 'route_id'])) if (t.trip_id.includes(':overlay:')) out.add(t.route_id);
+  return out;
+}
+
 // ---------- sestavení regionu z jednoho nebo víc GTFS ----------
 // feeds: [{ prefix: '' | 'sncb:', node: 'asw_node_id' | 'parent_station' | 'name', files: { 'stops.txt': text, … },
+//           ownsTrips?: true (vlaky tohoto zdroje mají přednost), yieldsTrips?: true (jeho zastávky stejného čísla vlaku a dne tam, kde je má zdroj s ownsTrips, bez řádků v tabulích; spoj se stejným začátkem, koncem a dny se vynechá celý),
+//           noRouteColors?: true (barvy linek ve zdroji jsou jen výchozí, nebrat je),
 //           railShapes?: true (vlaky bez tvarů: trasa po kolejích z OSM, railNet z scripts/rail-shapes.mjs),
 //           stopTimes?: (onRow) => void, shapes?: (onRow) => void }]  shapes = průběžné čtení shapes.txt (De Lijn 310 MB)  stopTimes = průběžné čtení velkého stop_times.txt (De Lijn má 1,7 GB);
 //           bez něj se bere files['stop_times.txt']. Řádky musí být seskupené po spojích (jak GTFS obvykle bývá).
@@ -123,6 +146,18 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   const railPatterns = new Map(); // pořadí zastávek -> ID tvaru po kolejích (null = nepovedlo se)
   const aliases = new Map(); // název zastávky -> překlady (Belgie: francouzsky i nizozemsky)
   const nlNames = new Map(); // název zastávky -> nizozemský název (aplikace v nizozemštině ukáže ten)
+  // vlaky, které už má dřívější zdroj (feed.ownsTrips, PID): číslo vlaku (trip_short_name) -> { dny, místa zastávek }; ostatní zdroje
+  // (feed.yieldsTrips) pak v tabulích vynechají jeho zastávky v těch místech a dnech – PID má k nim kolej a polohu, jeho řádek vyhrává
+  const ownedTrains = new Map();
+  const ownedStarts = new Map(); // totéž pro všechny spoje: odjezd z výchozí (s) -> [{ lat, lon, mask }]; spoj jiného zdroje se stejným začátkem a dny uvnitř se vynechá
+  const trainStarts = new Map(); // odjezd z výchozí (s) -> [[lat, lon]] vlaků dosud sestavených (feed.skipDuplicateTrains)
+  // Vlak = jeden celostátní spoj (feed.primaryTrains, CZPTT: celá trasa a skutečná konečná), zdroj s ownsTrips (PID) ho jen doplní:
+  // v jeho oblasti se vymění zastávky za zastávky PID (nástupiště, stejný uzel) a živá data PID se na něj přesměrují (links.json).
+  // Vlaky PID se proto odloží a vydají až na konci, jen pro dny, které celostátní zdroj nemá.
+  const enrich = feeds.some((f) => f.primaryTrains) && feeds.some((f) => f.ownsTrips);
+  const held = new Map(); // číslo vlaku -> [{ id, mask, covered, timeline, emit(svc) }]
+  const links = { trains: {}, twins: [] };
+  const extras = createExtras(table); // dopravci, pokračování vozu, čekání na přípoj
 
   for (const feed of feeds) {
     const P = feed.prefix ?? '';
@@ -135,30 +170,38 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     const routeIdx = new Map();
     for (const r of table(f['routes.txt'], ['route_id', 'route_short_name', 'route_long_name', 'route_type', 'is_night', 'route_color', 'route_text_color'])) {
       routeIdx.set(r.route_id, routes.length);
-      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', (r.route_color || '').toUpperCase(), (r.route_text_color || '').toUpperCase(), P + r.route_id]);
+      routes.push([r.route_short_name || r.route_long_name || '?', routeType(Number(r.route_type) >= 100 ? gtfsExtended(Number(r.route_type)) : Number(r.route_type)), r.is_night === '1', feed.noRouteColors ? '' : (r.route_color || '').toUpperCase(), feed.noRouteColors ? '' : (r.route_text_color || '').toUpperCase(), P + r.route_id]);
     }
-    for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', feed.node ?? 'parent_station'])) {
+    for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', 'zone_id', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;
       const node = feed.node === 'name' ? `n-${slug(s.stop_name)}` : (feed.node && s[feed.node]) || s.parent_station || s.stop_id;
       // 6. položka: 1 = platform_code je číslo koleje (feed s tracks: true, SNCB), jinak nástupiště
-      stops[P + s.stop_id] = [s.stop_name, s.platform_code || null, P + node, round5(s.stop_lat), round5(s.stop_lon), ...(feed.tracks ? [1] : [])];
+      let name = feed.czechNames ? czechName(s.stop_name) : withoutPlatform(s.stop_name);
+      // MHD Brna (IDS JMK) píše zastávky bez obce („Hlavní nádraží“): podle tarifní zóny se obec doplní, ať je v hledání a se stejnou stanicí z jiného zdroje
+      if (feed.cityPrefix && !name.includes(',') && feed.cityPrefix.zones.includes(s.zone_id)) name = `${feed.cityPrefix.city}, ${name}`;
+      stops[P + s.stop_id] = [name, s.platform_code || (feed.platformFromId ? s.stop_id.match(feed.platformFromId)?.[1] : null) || s.stop_name.match(PLATFORM_SUFFIX)?.[1] || null, P + node, round5(s.stop_lat), round5(s.stop_lon), ...(feed.tracks ? [1] : [])];
     }
     if (f['translations.txt']) {
       for (const r of table(f['translations.txt'], ['table_name', 'field_name', 'language', 'translation', 'field_value'])) {
         if (r.table_name !== 'stops' || r.field_name !== 'stop_name' || !r.field_value || !['fr', 'nl'].includes(r.language)) continue;
-        if (!aliases.has(r.field_value)) aliases.set(r.field_value, new Set());
-        aliases.get(r.field_value).add(r.translation);
-        if (r.language === 'nl' && !nlNames.has(r.field_value)) nlNames.set(r.field_value, r.translation);
+        const key = withoutPlatform(r.field_value), value = withoutPlatform(r.translation);
+        if (!aliases.has(key)) aliases.set(key, new Set());
+        aliases.get(key).add(value);
+        if (r.language === 'nl' && !nlNames.has(key)) nlNames.set(key, value);
       }
     }
     const trips = new Map();
+    const twins = new Map(); // feed.twinTrips: linka, začátek, čas a konec -> [[id, dny]]
+    const skipRoutes = skippedRoutes(f, feed);
     const usedShapes = new Set();
     for (const t of table(f['trips.txt'], ['trip_id', 'route_id', 'service_id', 'trip_headsign', 'trip_short_name', 'shape_id'])) {
       const svc = svcIdx.get(P + t.service_id);
       if (svc === undefined) continue; // v okně nejede
+      if (skipRoutes?.has(t.route_id)) continue; // viz feed.skipRoutes
       if (t.shape_id) usedShapes.add(t.shape_id);
       trips.set(t.trip_id, { route: routeIdx.get(t.route_id) ?? 0, svc, head: t.trip_headsign, name: t.trip_short_name || null, shape: t.shape_id || null, st: [] });
     }
+    extras.feed(P, f, routeIdx, trips);
     // trasy jen spojů v okně; body naplocho [pořadí, lat, lon, …] (miliony bodů u De Lijn), seřadit a zjednodušit na konci
     const raw = new Map();
     const onShape = (r) => {
@@ -240,14 +283,91 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       rmSync(spill.dir, { recursive: true, force: true });
     }
 
+    // číslo linky pro porovnání mezi zdroji („MHD 1“ od PID je „1“ v CIS)
+    function lineNo(ri) { return String(routes[ri]?.[0] ?? '').replace(/^MHD\s+/, ''); }
+    function near(o, a, b) {
+      return Number.isFinite(a?.[3]) && Number.isFinite(b?.[3]) && Math.abs(o.lat - a[3]) < 0.004 && Math.abs(o.lon - a[4]) < 0.006 && Math.abs(o.end[0] - b[3]) < 0.004 && Math.abs(o.end[1] - b[4]) < 0.006;
+    }
+
     function finish(tripId, t) {
       if (!t.st.length) return;
       t.st.sort((a, b) => a[1] - b[1]);
       const id = P + tripId;
       const timeline = t.st.filter((s) => !(s[4] && s[5])).map((s) => [P + s[0], s[1], s[2], s[3]]);
-      const rec = [t.route, t.head, t.name, t.svc, timeline];
+      const train = routes[t.route]?.[1] === 'train';
+      if (enrich && feed.ownsTrips && train && t.name && timeline.length) {
+        const list = held.get(t.name) ?? held.set(t.name, []).get(t.name);
+        list.push({ id, mask: services[t.svc][1], covered: new Array(days).fill('0'), svc: t.svc, timeline, emit: (svc) => emit(id, t, timeline, svc, null) });
+        return;
+      }
+      const primary = enrich && feed.primaryTrains && train;
+      let swap = null; // pořadí -> zastávka PID
+      if (primary && t.name && held.has(t.name)) {
+        const mask = services[t.svc][1];
+        let best = 0;
+        for (const own of held.get(t.name)) {
+          const both = [...mask].map((c, d) => (c === '1' && own.mask[d] === '1' ? '1' : '0')).join('');
+          if (!both.includes('1')) continue;
+          const pairs = matchStops(own.timeline, timeline, stops);
+          if (pairs.length < Math.min(2, own.timeline.length)) continue;
+          (links.trains[own.id] ??= []).push([id, both, Object.fromEntries(pairs.map(([a, b]) => [own.timeline[a][1], timeline[b][1]]))]);
+          for (let d = 0; d < days; d++) if (both[d] === '1') own.covered[d] = '1';
+          if (pairs.length > best) { best = pairs.length; swap = new Map(pairs.map(([a, b]) => [timeline[b][1], own.timeline[a][0]])); }
+        }
+        if (swap) timeline.forEach((s, i) => { const own = swap.get(s[1]); if (own) timeline[i] = [own, s[1], s[2], s[3]]; });
+      }
+      emit(id, t, timeline, t.svc, swap, primary);
+    }
+
+    function emit(id, t, timeline, svc, swap, primary = false) {
+      const train = routes[t.route]?.[1] === 'train';
+      // Týž vlak dvakrát (IDS JMK má vlaky i v jízdním řádu CZPTT): kdo je ve feedu dřív, vyhrává. Stejný vlak = stejná
+      // výchozí zastávka (do ~400 m) a stejný odjezd; feed s skipDuplicateTrains: true ho vynechá.
+      if (train && timeline.length) {
+        const s0 = stops[timeline[0][0]];
+        const at = trainStarts.get(timeline[0][3]);
+        if (s0 && Number.isFinite(s0[3])) {
+          if (feed.skipDuplicateTrains && at?.some(([la, lo]) => Math.abs(la - s0[3]) < 0.004 && Math.abs(lo - s0[4]) < 0.006)) return;
+          if (at) at.push([s0[3], s0[4]]); else trainStarts.set(timeline[0][3], [[s0[3], s0[4]]]);
+        }
+      }
+      if ((feed.ownsTrips || feed.ownsStarts) && timeline.length) { // ownsStarts (JMK): jen aby plný feed spoj nezdvojil
+        const s0 = stops[timeline[0][0]];
+        const s1 = stops[timeline[timeline.length - 1][0]];
+        if (Number.isFinite(s0?.[3]) && Number.isFinite(s1?.[3])) { const l = ownedStarts.get(timeline[0][3]) ?? ownedStarts.set(timeline[0][3], []).get(timeline[0][3]); l.push({ lat: s0[3], lon: s0[4], end: [s1[3], s1[4]], mask: services[svc][1], feed, line: lineNo(t.route) }); }
+      }
+      if (feed.ownsTrips && t.name && routes[t.route]?.[1] === 'train') {
+        const own = ownedTrains.get(t.name) ?? ownedTrains.set(t.name, { days: new Uint8Array(days), pts: new Map() }).get(t.name);
+        const mask = services[svc][1];
+        for (let d = 0; d < mask.length && d < own.days.length; d++) if (mask[d] === '1') own.days[d] = 1;
+        for (const s of timeline) { const x = stops[s[0]]; if (Number.isFinite(x?.[3])) own.pts.set(`${Math.round(x[3] / 0.003)}:${Math.round(x[4] / 0.003)}`, [x[3], x[4]]); }
+      }
+      if (feed.yieldsTrips && !primary && timeline.length) {
+        // týž spoj od jiného zdroje (stejné číslo linky, začátek, čas a konec), jen s jiným kalendářem (CIS má navíc třeba
+        // 23. 12.): nechají se jen dny, které ten druhý zdroj nemá
+        const same = (ownedStarts.get(timeline[0][3]) ?? []).filter((o) => o.feed !== feed && o.line === lineNo(t.route) && near(o, stops[timeline[0][0]], stops[timeline.at(-1)[0]]));
+        if (same.length) {
+          const mask = services[svc][1];
+          const rest = [...mask].map((c, d) => (c === '1' && !same.some((o) => o.mask[d] === '1') ? '1' : '0')).join('');
+          if (!rest.includes('1')) return;
+          if (rest !== mask) { services.push([`${services[svc][0]}~${id}`, rest]); svc = services.length - 1; }
+        }
+        const s0 = stops[timeline[0][0]];
+        const mask = services[svc][1];
+        const s1 = stops[timeline[timeline.length - 1][0]];
+        if (Number.isFinite(s0?.[3]) && Number.isFinite(s1?.[3]) && ownedStarts.get(timeline[0][3])?.some((o) => o.feed !== feed && Math.abs(o.lat - s0[3]) < 0.004 && Math.abs(o.lon - s0[4]) < 0.006 && Math.abs(o.end[0] - s1[3]) < 0.004 && Math.abs(o.end[1] - s1[4]) < 0.006 && [...mask].every((c, d) => c !== '1' || o.mask[d] === '1'))) return;
+      }
+      // zdroj bez trip_headsign (PMDP): směr = konečná
+      if (!t.head && timeline.length) t.head = stops[timeline.at(-1)[0]]?.[0] ?? '';
+      t.head = withoutPlatform(t.head);
+      const rec = [t.route, t.head, t.name, svc, timeline];
+      if (feed.twinTrips && timeline.length) {
+        const key = `${t.route}|${timeline[0][0]}|${timeline[0][3]}|${timeline.at(-1)[0]}`;
+        const l = twins.get(key);
+        if (l) l.push([id, services[svc][1]]); else twins.set(key, [[id, services[svc][1]]]);
+      }
       if (t.shape && hasShape.has(t.shape)) rec.push(P + t.shape);
-      else if (feed.railShapes && railNet && routes[t.route]?.[1] === 'train') {
+      else if (feed.railShapes && railNet && train) {
         // vlak bez tvaru: po kolejích přes jeho zastávky, jeden tvar na každé pořadí zastávek
         const key = timeline.map((s) => s[0]).join('>');
         if (!railPatterns.has(key)) {
@@ -267,32 +387,92 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       const last = t.st.length - 1;
       t.st.forEach((s, i) => {
         if (i === last || s[4]) return; // konečná / jen výstup: odjezd tu není
-        const stopId = P + s[0];
+        const stopId = swap?.get(s[1]) ?? P + s[0];
         const nodeId = stops[stopId]?.[2];
         if (!nodeId) return;
+        // oblast, kterou pokrývá jiný region (vlaky CZPTT v Praze a Středočeském kraji má PID): v tabulích se neukáže,
+        // spoj sám (osa, trasa) zůstane celý
+        const box = primary ? null : feed.boardsExcludeBox; // sloučené vlaky v oblasti PID tabuli potřebují
+        if (box && stops[stopId][3] > box[0] && stops[stopId][3] < box[2] && stops[stopId][4] > box[1] && stops[stopId][4] < box[3]) return;
+        if (feed.yieldsTrips && t.name && ownedTrains.has(t.name)) {
+          const own = ownedTrains.get(t.name);
+          const mask = services[svc][1];
+          if ([...mask].some((c, d) => c === '1' && own.days[d]) && [...own.pts.values()].some(([la, lo]) => Math.abs(la - stops[stopId][3]) < 0.004 && Math.abs(lo - stops[stopId][4]) < 0.006)) return;
+        }
         if (!nodes.has(nodeId)) nodes.set(nodeId, { stops: [], stopIdx: new Map(), trips: [], tripIdx: new Map(), rows: [] });
         const n = nodes.get(nodeId);
         if (!n.stopIdx.has(stopId)) { n.stopIdx.set(stopId, n.stops.length); n.stops.push(stopId); }
-        if (!n.tripIdx.has(id)) { n.tripIdx.set(id, n.trips.length); n.trips.push([id, t.route, t.head, t.svc, t.name]); }
+        if (!n.tripIdx.has(id)) { n.tripIdx.set(id, n.trips.length); n.trips.push([id, t.route, t.head, svc, t.name]); }
         const row = [n.tripIdx.get(id), n.stopIdx.get(stopId), s[3], s[1]];
-        if (s[6] && s[6] !== t.head) row.push(s[6]);
+        if (s[6] && withoutPlatform(s[6]) !== t.head) row.push(withoutPlatform(s[6]));
         n.rows.push(row);
       });
       t.st = null; // uvolnit
     }
+    for (const l of twins.values()) if (new Set(l.map((x) => x[1])).size > 1) links.twins.push(l);
   }
+  // vlaky PID, které celostátní zdroj (v některé dny) nemá: zůstanou pod svým ID jen pro ty dny
+  let onlyOwn = 0;
+  for (const list of held.values()) {
+    for (const own of list) {
+      const rest = [...own.mask].map((c, d) => (c === '1' && own.covered[d] !== '1' ? '1' : '0')).join('');
+      if (!rest.includes('1')) continue;
+      let svc = own.svc;
+      if (rest !== own.mask) { svc = services.length; services.push([`${services[own.svc][0]}~${own.id}`, rest]); }
+      own.emit(svc);
+      onlyOwn++;
+    }
+  }
+  if (enrich) console.log(`${region}: vlaky – ${Object.keys(links.trains).length} spojů PID sloučeno s celostátními, ${onlyOwn} zůstává samostatně (aspoň v některé dny)`);
   for (const n of nodes.values()) n.rows.sort((a, b) => a[2] - b[2]);
   if (detours) console.log(`${region}: odklony ${markDetours(tripsOut, nodes, stops, { routes, types: detours })} spojů`);
+  const { operators, routeOp, trips: extrasOut } = extras.finish({ tripsOut, services, stops, links });
   return {
-    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes },
+    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}) },
+    extras: extrasOut,
     stops,
     nodes: new Map([...nodes].map(([id, n]) => [id, { stops: n.stops, trips: n.trips, rows: n.rows }])),
     trips: tripsOut,
     shapes: shapesOut,
     shapeCount,
+    links,
     aliases,
     nlNames,
   };
+}
+
+// Stejná zastavení dvou zápisů téhož vlaku: místo do ~600 m a čas do 3 min, v pořadí jízdy. Vrací [[index v a, index v b]].
+function matchStops(a, b, stops) {
+  const pairs = [];
+  let from = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = stops[a[i][0]];
+    for (let j = from; j < b.length; j++) {
+      const y = stops[b[j][0]];
+      if (Math.abs(x?.[3] - y?.[3]) < 0.006 && Math.abs(x?.[4] - y?.[4]) < 0.009 && (Math.abs(a[i][3] - b[j][3]) <= 180 || Math.abs(a[i][2] - b[j][2]) <= 180)) {
+        pairs.push([i, j]);
+        from = j + 1;
+        break;
+      }
+    }
+  }
+  return pairs;
+}
+
+// Autobusy z JDF podle licence a čísla spoje (ID jdf:trip:<licence>:<verze>:[det:]<spoj>), po třech číslicích licence:
+// pro živé zdroje, které naše ID neznají (DÚK).
+export function cisIndex(trips) {
+  const out = new Map();
+  for (const bucket of trips ?? []) {
+    for (const id of Object.keys(bucket)) {
+      const m = id.match(/^jdf:trip:(\d+):[^:]+:(?:det:)?(\d+)$/);
+      if (!m) continue;
+      const pfx = m[1].slice(0, 3);
+      const map = out.get(pfx) ?? out.set(pfx, {}).get(pfx);
+      (map[`${m[1]}:${m[2]}`] ??= []).push(id);
+    }
+  }
+  return out;
 }
 
 const round5 = (x) => (x === '' ? null : Math.round(Number(x) * 1e5) / 1e5);
@@ -301,7 +481,7 @@ export const STOP_TIME_COLS = ['trip_id', 'stop_id', 'stop_sequence', 'arrival_t
 export const SHAPE_COLS = ['shape_id', 'shape_pt_sequence', 'shape_pt_lat', 'shape_pt_lon'];
 
 // rozšířené typy GTFS (100 železnice, 700 autobus, 900 tramvaj, …) na základní
-function gtfsExtended(t) {
+export function gtfsExtended(t) {
   if (t >= 100 && t < 200) return 2;
   if (t >= 400 && t < 500) return 1;
   if (t >= 700 && t < 800) return 3;
@@ -320,6 +500,7 @@ export async function writeRegion(out, built) {
   await mkdir(join(dir, 'shapes'), { recursive: true });
   await writeFile(join(dir, 'meta.json'), JSON.stringify(built.meta));
   await writeFile(join(dir, 'stops.json'), JSON.stringify(built.stops));
+  if (built.links && (built.links.twins.length || Object.keys(built.links.trains).length)) await writeFile(join(dir, 'links.json'), JSON.stringify(built.links));
   let bytes = 0;
   for (const [id, n] of built.nodes) {
     const text = JSON.stringify(n);
@@ -327,12 +508,20 @@ export async function writeRegion(out, built) {
     await writeFile(join(dir, 'nodes', `${safeId(id)}.json`), text);
   }
   for (let i = 0; i < built.trips.length; i++) await writeFile(join(dir, 'trips', `${i}.json`), JSON.stringify(built.trips[i]));
+  if (built.extras?.some((b) => Object.keys(b).length)) {
+    await mkdir(join(dir, 'extras'), { recursive: true });
+    for (let i = 0; i < built.extras.length; i++) await writeFile(join(dir, 'extras', `${i}.json`), JSON.stringify(built.extras[i]));
+  }
+  const cis = cisIndex(built.trips);
+  if (cis.size) await mkdir(join(dir, 'cis'), { recursive: true });
+  for (const [pfx, map] of cis) await writeFile(join(dir, 'cis', `${pfx}.json`), JSON.stringify(map));
   // seznam zastávek pro aplikaci (regiony bez vlastního seznamu, config.appStops)
   // „Co pojede?“: regiony se seznamem z dat (appStops), nebo se seznamem, který už má aplikace (exploreStops)
   let list = null;
   if (built.appStops) {
-    list = appStops(built);
+    list = appStops({ ...built, tidy: built.exploreOptions?.tidy !== false });
     await writeFile(join(dir, 'app-stops.json'), JSON.stringify(list));
+    await writeFile(join(dir, 'app-stops.v3.json'), JSON.stringify(packStops(list))); // zabalený pro novou aplikaci
   } else if (built.exploreStops) {
     const res = await fetch(built.exploreStops);
     if (!res.ok) throw new Error(`${built.exploreStops}: HTTP ${res.status}`);
@@ -366,7 +555,7 @@ export async function loadZip(url, headers, cacheFile) {
   return buf;
 }
 
-const SMALL = ['stops.txt', 'routes.txt', 'trips.txt', 'calendar.txt', 'calendar_dates.txt', 'translations.txt'];
+const SMALL = ['stops.txt', 'routes.txt', 'trips.txt', 'calendar.txt', 'calendar_dates.txt', 'translations.txt', 'agency.txt', 'route_sub_agencies.txt', 'transfers.txt'];
 // Malé soubory celé jako text, stop_times.txt a shapes.txt průběžně po řádcích (rozbalené mají i přes 1 GB).
 export function readGtfsZip(buf, extra = []) {
   const data = new Uint8Array(buf);
@@ -411,16 +600,24 @@ async function main() {
   const args = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : null; };
   const regionId = args.find((a) => !a.startsWith('--') && !args[args.indexOf(a) - 1]?.startsWith('--')) ?? 'pid';
-  const config = JSON.parse(await readFile(join(root, 'config', 'regions.json'), 'utf8'))[regionId];
+  const config = resolveRegion(JSON.parse(await readFile(join(root, 'config', 'regions.json'), 'utf8')), regionId);
   if (!config) throw new Error(`neznámý region ${regionId}`);
   const out = opt('out') ?? join(root, 'data', 'tt');
   const feeds = [];
+  const routeIds = new Map(); // zdroj -> route_id (pro onlyMissingFrom)
+  const lineNames = new Map(); // zdroj -> čísla linek (pro skipLinesOf)
+  const licences = new Map(); // zdroj -> licence CIS jeho linek (PID je uvádí; pro skipLicencesOf)
   for (const feed of config.feeds) {
     const t0 = Date.now();
     const buf = opt('in') && config.feeds.length === 1 ? await readFile(opt('in'))
       : await loadZip(...pickSource(feed, process.env), join(root, 'data', 'cache', `${feed.id}.zip`));
     const { files, stopTimes, shapes } = readGtfsZip(buf);
-    feeds.push({ prefix: feed.prefix ?? '', node: feed.node, grouped: feed.grouped, railShapes: feed.railShapes === true, tracks: feed.tracks === true, files, stopTimes, shapes });
+    if (config.feeds.some((f) => f.onlyMissingFrom === feed.id)) routeIds.set(feed.id, new Set([...table(files['routes.txt'], ['route_id'])].map((r) => r.route_id)));
+    if (config.feeds.some((f) => f.skipLinesOf?.feed === feed.id)) lineNames.set(feed.id, new Set([...table(files['routes.txt'], ['route_short_name'])].map((r) => r.route_short_name)));
+    if (files['route_sub_agencies.txt']) licences.set(feed.id, new Set([...table(files['route_sub_agencies.txt'], ['route_licence_number'])].map((r) => r.route_licence_number)));
+    const skipLicences = licences.get(feed.skipLicencesOf) ?? null; // region bez PID: nic se nevynechává
+    const skipLines = feed.skipLinesOf ? { licence: new RegExp(feed.skipLinesOf.licence), names: lineNames.get(feed.skipLinesOf.feed) ?? new Set() } : null;
+    feeds.push({ prefix: feed.prefix ?? '', skipLicences, skipLines, skipRoutes: feed.onlyMissingFrom ? routeIds.get(feed.onlyMissingFrom) : null, ownsStarts: feed.ownsStarts === true, node: feed.node, czechNames: feed.czechNames === true, cityPrefix: feed.cityPrefix ?? null, platformFromId: feed.platformFromId ? new RegExp(feed.platformFromId) : null, skipDuplicateTrains: feed.skipDuplicateTrains === true, noRouteColors: feed.noRouteColors === true, ownsTrips: feed.ownsTrips === true, primaryTrains: feed.primaryTrains === true, twinTrips: feed.twinTrips === true, yieldsTrips: feed.yieldsTrips === true, boardsExcludeBox: feed.boardsExcludeBox ?? null, grouped: feed.grouped, railShapes: feed.railShapes === true, tracks: feed.tracks === true, files, stopTimes, shapes });
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
   // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek

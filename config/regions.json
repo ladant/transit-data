@@ -12,6 +12,7 @@
         "url": "https://data.pid.cz/PID_GTFS.zip",
         "prefix": "",
         "node": "asw_node_id",
+        "ownsTrips": true,
         "license": "CC BY 4.0",
         "attribution": "PID (ROPID), data.pid.cz",
         "grouped": true
@@ -184,6 +185,37 @@
         "lag": 55,
         "every": 30
       }
+    ]
+  },
+  "czpid": {
+    "merge": ["pid", "cz"],
+    "name": "Česko včetně Prahy a Středočeského kraje (PID + zbytek ČR)",
+    "note": "Zkouška sloučení (11. 12.): zdroje a živé feedy regionů pid a cz v jednom jízdním řádu. PID má přednost, vlaky CZPTT v oblasti PID bez tabule (boardsExcludeBox).",
+    "tz": "Europe/Prague",
+    "days": 14,
+    "appStops": true,
+    "explore": { "name": "Česko", "view": { "center": [15.5, 49.8], "zoom": 7 }, "license": "CC0, CC BY 4.0", "alerts": "", "tidy": false },
+    "detours": ["tram"]
+  },
+  "cz": {
+    "name": "Česko mimo Prahu (IDS JMK, vlaky, autobusy a MHD)",
+    "note": "Zbytek ČR vedle regionu pid. Zdroje: KORDIS (IDS JMK, jen polohy vozů, zpoždění se dopočítá z polohy), Oběhy (obehy.cz): filtrované JDF z CIS JŘ bez PID a JMK a vlaky z CZPTT – živá data i jízdní řády z jejich GTFS, ID spojů sedí. Vlaky vlastní CZPTT (JMK a PID mají tytéž vlaky, ty se z JMK vynechají; v oblasti PID se vlaky CZPTT na tabulích neukazují). Server ho zapne až s REGIONS=pid,be,cz (potřebuje víc paměti než micro).",
+    "tz": "Europe/Prague",
+    "days": 14,
+    "appStops": true,
+    "explore": { "name": "Česko", "view": { "center": [15.5, 49.8], "zoom": 7 }, "license": "CC0, CC BY 4.0", "alerts": "", "tidy": false },
+    "detours": [],
+    "feeds": [
+      { "id": "cz-czptt", "primaryTrains": true, "yieldsTrips": true, "url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip", "prefix": "", "node": "parent_station", "tracks": true, "noRouteColors": true, "platformFromId": ":platform:(.+)$", "boardsExcludeBox": [49.45, 13.35, 50.55, 15.35], "license": "CC0", "attribution": "Oběhy (obehy.cz), Správa železnic (CZPTT)" },
+      { "id": "cz-jmk", "twinTrips": true, "ownsStarts": true, "yieldsTrips": true, "url": "https://kordis-jmk.cz/gtfs/gtfs.zip", "prefix": "jmk:", "node": "parent_station", "skipDuplicateTrains": true, "cityPrefix": { "zones": ["100", "101"], "city": "Brno" }, "license": "CC BY 4.0", "attribution": "KORDIS JMK, kordis-jmk.cz" },
+      { "id": "cz-jdf", "skipLicencesOf": "pid", "yieldsTrips": true, "url": "https://motis.obehy.cz/get-feeds/cz-jdf-filtered-gtfs.zip", "prefix": "", "node": "parent_station", "czechNames": true, "noRouteColors": true, "license": "CC0", "attribution": "Oběhy (obehy.cz), CIS JŘ" },
+      { "id": "cz-jdf-rest", "skipLicencesOf": "pid", "onlyMissingFrom": "cz-jdf", "skipLinesOf": { "feed": "cz-jmk", "licence": "^7[23]" }, "yieldsTrips": true, "url": "https://motis.obehy.cz/get-feeds/cz-jdf-gtfs.zip", "prefix": "", "node": "parent_station", "czechNames": true, "noRouteColors": true, "license": "CC0", "attribution": "Oběhy (obehy.cz), CIS JŘ" }
+    ],
+    "realtime": [
+      { "id": "cz-jmk-vp", "url": "https://kordis-jmk.cz/gtfs/gtfsReal.dat", "prefix": "jmk:", "positionDelay": true, "every": 20 },
+      { "id": "cz-jdf-tu", "url": "https://motis.obehy.cz/get-feeds/cz-jdf-gtfs-rt.pb", "every": 30 },
+      { "id": "cz-duk", "format": "duk", "url": "https://tabule.portabo.cz/api/v1-tabule/cis/GetTraffic/0", "every": 30 },
+      { "id": "cz-czptt-tu", "url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs-rt.pb", "every": 30 }
     ]
   }
 }

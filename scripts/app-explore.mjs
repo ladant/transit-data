@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { encode } from '../proxy/polyline.js';
 import { titleCase } from '../proxy/timetable/names.js';
 import { bucketOf } from '../proxy/timetable/buckets.js';
+import { lineScope } from '../proxy/format.js';
 import { createSpots } from './explore-spots.mjs';
 
 const GRID = [0.1, 0.15];
@@ -62,12 +63,14 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   for (const node of stopList.nodes) for (const s of node.s) for (const g of s.g) byStop.set(g, node);
 
   const routes = [];
-  const routeIdx = new Map(); // linka|druh|noční -> index (stejná linka u víc záznamů routes.txt jen jednou)
-  const useRoute = (i) => {
+  const routeIdx = new Map(); // linka|druh|noční|čí -> index (stejná linka u víc záznamů routes.txt jen jednou)
+  // 6. položka: rozsah skryté linky (format.js lineScope), jen když se liší od regionu dat
+  const useRoute = (i, scope) => {
     const [line, type, night, color = '', text = ''] = meta.routes[i];
-    const key = `${line}|${type}|${night ? 1 : 0}`;
+    const own = scope !== meta.region ? scope : null;
+    const key = `${line}|${type}|${night ? 1 : 0}|${own ?? ''}`;
     let r = routeIdx.get(key);
-    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, color, text]); routeIdx.set(key, r); }
+    if (r === undefined) { r = routes.length; routes.push([line, type, night ? 1 : 0, color, text, ...(own ? [own] : [])]); routeIdx.set(key, r); }
     return r;
   };
   const masks = meta.services.map(([, bits]) => maskB64(bits));
@@ -79,10 +82,10 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   const label = (id) => byStop.get(id)?.n ?? clean(stops[id]?.[0] ?? '');
 
   for (const bucket of built.trips) {
-    for (const trip of Object.values(bucket)) {
+    for (const [tripId, trip] of Object.entries(bucket)) {
       const [rawRoute, tripHead, , svc, timeline, shapeId] = trip;
       if (timeline.length < 2) continue;
-      const ri = useRoute(rawRoute);
+      const ri = useRoute(rawRoute, lineScope(timeline[0][0], tripId));
       const bit = kindBit(routes[ri][1]);
       const last = timeline.length - 1;
       const origin = heads.get(label(timeline[0][0]));

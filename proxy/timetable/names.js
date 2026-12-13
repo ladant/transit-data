@@ -7,3 +7,6 @@ const MIXED = /(?<![\p{L}\p{N}])(Ulb|Vub|Ucl|Kul|Chu|Uz|Sncb|Nmbs|Chwapi)(?![\p{
 export const titleCase = (s) => (s
   ? s.replace(/\p{Lu}{2,}/gu, (w) => (ACRONYMS.has(w) ? w : w[0] + w.slice(1).toLowerCase())).replace(MIXED, (w) => w.toUpperCase())
   : s);
+
+// JDF (CIS JŘ) píše názvy bez mezery za čárkou: „Javornice,hájovna“ -> „Javornice, hájovna“ (jen čárka před písmenem: „1,2“ zůstane)
+export const czechName = (s) => (s ? s.replace(/,(?=\p{L})/gu, ', ') : s);
