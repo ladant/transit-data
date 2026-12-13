@@ -11,9 +11,6 @@ import { lineScope, PLATFORM_SUFFIX } from '../proxy/format.js';
 
 const MERGE_M = 350;
 const MERGE_TOWN_M = 300; // název s obcí navíc: jen blízko sebe
-// V Bruselu se obec z názvu maže, takže týž název = totéž místo i kousek dál (ULB u TEC a u STIB 397 m, uživatel 13. 12.)
-const MERGE_BRUSSELS_M = 420;
-const inBrussels = (lat, lon) => lat >= BRUSSELS_BOX.lat[0] && lat <= BRUSSELS_BOX.lat[1] && lon >= BRUSSELS_BOX.lon[0] && lon <= BRUSSELS_BOX.lon[1];
 const STATION_M = 250; // zastávka „…Station / Gare / Statie“ hned u nádraží patří k němu
 const STATION_WORD = /(^| )(station|gare|statie|centraal station|sncb|nmbs)( |$)|station( |$)/;
 const R = 6371000;
@@ -32,7 +29,7 @@ const BRUSSELS_BOX = { lat: [50.76, 50.92], lon: [4.24, 4.48] };
 // zbytek po obci, který bez ní nic neříká („Brussel Zuid“, „Ixelles Gare“): obec se nechá
 const NEEDS_COMMUNE = new Set(['zuid', 'noord', 'oost', 'west', 'midi', 'nord', 'sud', 'est', 'ouest', 'centraal', 'central', 'centrale', 'station', 'gare', 'airport', 'luchthaven', 'aeroport', 'centre', 'centrum', 'kerk', 'eglise', 'markt', 'place', 'plein', 'park', 'parc']);
 export function withoutCommune(name, lat, lon) {
-  if (!inBrussels(lat, lon)) return name;
+  if (lat < BRUSSELS_BOX.lat[0] || lat > BRUSSELS_BOX.lat[1] || lon < BRUSSELS_BOX.lon[0] || lon > BRUSSELS_BOX.lon[1]) return name;
   const tokens = [...name.matchAll(/[^\s-]+/g)];
   const key = norm(name);
   for (const c of BRUSSELS_COMMUNES) {
@@ -133,23 +130,6 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
         list.splice(list.indexOf(c), 1);
       }
       break;
-    }
-  }
-
-  // stejný název v Bruselu o kousek dál: porovnávají se středy shluků, menší se přidá k většímu (jeho ID uzlu zůstane)
-  const center = (c) => [0, 1].map((i) => c.s.reduce((sum, s) => sum + s.a[i], 0) / c.s.length);
-  for (const list of byName.values()) {
-    list.sort((a, b) => b.s.length - a.s.length);
-    for (let i = 0; i < list.length; i++) {
-      for (let j = list.length - 1; j > i; j--) {
-        const [to, c] = [list[i], list[j]];
-        if (!inBrussels(...center(to)) || dist(center(to), center(c)) > MERGE_BRUSSELS_M) continue;
-        to.s.push(...c.s);
-        for (const [ln, n] of c.lines) to.lines.set(ln, (to.lines.get(ln) ?? 0) + n);
-        for (const alt of c.other) to.other.add(alt);
-        to.nl ??= c.nl;
-        list.splice(j, 1);
-      }
     }
   }
 
