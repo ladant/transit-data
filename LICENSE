@@ -1,21 +1,19 @@
-MIT License
+Copyright (c) 2026 ladant. Všechna práva vyhrazena. / All rights reserved.
 
-Copyright (c) 2026 Bus na výlet contributors
+Zdrojový i sestavený kód aplikace Etappy (Odjezdy), její vzhled, ikony a texty
+jsou chráněné autorským právem. Bez předchozího písemného souhlasu autora je
+zakázáno je kopírovat, upravovat, šířit, provozovat jako vlastní službu nebo
+jinak dál používat. Používat aplikaci na jejích oficiálních adresách
+(etappy.app, ladant.github.io) může každý.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+The source and built code of the Etappy (Odjezdy) application, its design,
+icons and texts are protected by copyright. Without the author's prior written
+permission you may not copy, modify, distribute, run it as your own service or
+otherwise reuse it. Anyone may use the application at its official addresses
+(etappy.app, ladant.github.io).
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Výjimky / Exceptions: knihovny třetích stran (např. MapLibre GL JS), mapové
+podklady a data dopravců se řídí svými vlastními licencemi a tento text je
+nijak nemění. / Third-party libraries (e.g. MapLibre GL JS), map data and
+transit operators' data remain under their own licences, which this notice does
+not change.
