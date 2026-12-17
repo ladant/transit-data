@@ -567,12 +567,23 @@ export async function loadZip(url, headers, cacheFile) {
     const s = await stat(cacheFile);
     if (Date.now() - s.mtimeMs < 6 * 3_600_000) return readFile(cacheFile); // čerstvé stažení z posledních 6 h
   } catch { /* není v cache */ }
-  const res = await fetch(url, { headers: { "User-Agent": "odjezdy-timetable/1", ...headers } });
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  await mkdir(dirname(cacheFile), { recursive: true });
-  await writeFile(cacheFile, buf);
-  return buf;
+  let error;
+  for (let i = 0; i < 3; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 30_000));
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": "odjezdy-timetable/1", ...headers } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      await mkdir(dirname(cacheFile), { recursive: true });
+      await writeFile(cacheFile, buf);
+      return buf;
+    } catch (e) { error = e; }
+  }
+  // zdroj má výpadek (KORDIS JMK 17. 12.): raději poslední stažený řád než celý region bez nových dat
+  const old = await readFile(cacheFile).catch(() => null);
+  if (!old) throw new Error(`${url}: ${error.message}`);
+  console.log(`::warning::${url}: ${error.message}, beru dřív stažený soubor`);
+  return old;
 }
 
 const SMALL = ['stops.txt', 'routes.txt', 'trips.txt', 'calendar.txt', 'calendar_dates.txt', 'translations.txt', 'agency.txt', 'route_sub_agencies.txt', 'transfers.txt'];

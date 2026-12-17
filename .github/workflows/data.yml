@@ -64,6 +64,9 @@ jobs:
           mkdir -p out
           gh release download data -p manifest.json -D out --clobber 2>/dev/null || echo '{"regions":{}}' > out/manifest.json
           failed=0
+          # poslední stažený řád IDS JMK jako záloha pro výpadek jejich serveru (starší datum souboru = stáhne se znovu)
+          mkdir -p data/cache
+          if gh release download data -p src-cz-jmk.zip -O data/cache/cz-jmk.zip; then touch -d '1 day ago' data/cache/cz-jmk.zip; fi
           # po sobě, špičky paměti se nesčítají; samostatný pid už ne (je celý v czpid), ať GitHub zbytečně nezatěžujeme. Halda 4 GB: s větším limitem V8 jen
           # hromadí nevyčištěný odpad (Belgie 16. 12.: 7,4 GB procesu místo 4,9)
           for region in be czpid; do
@@ -80,9 +83,10 @@ jobs:
             fi
           done
           gh release upload data out/manifest.json --clobber
+          if [ -f data/cache/cz-jmk.zip ]; then cp data/cache/cz-jmk.zip out/src-cz-jmk.zip; gh release upload data out/src-cz-jmk.zip --clobber; fi
           # staré archivy pryč (v manifestu už nejsou)
           for a in $(gh release view data --json assets -q '.assets[].name'); do
-            [ "$a" = manifest.json ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
+            [ "$a" = manifest.json ] || [ "$a" = src-cz-jmk.zip ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
           done
           exit $failed
 
