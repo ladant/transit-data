@@ -49,7 +49,7 @@ export function packStops(data) {
     c.count.push(node.s.length);
     c.lines.push((node.l ?? []).map((l) => lineNames.of(l)));
     const extra = {};
-    for (const key of ['o', 'x', 'nl']) if (node[key]) extra[key] = node[key];
+    for (const key of ['m', 'o', 'x', 'nl']) if (node[key]) extra[key] = node[key];
     c.extra.push(Object.keys(extra).length ? extra : 0);
     lastLat = lat;
     lastLon = lon;

@@ -1,4 +1,4 @@
-# Denní sestavení jízdních řádů (PID, Belgie) pro backend. Výsledek jde do vydání „data“, server si ho stahuje sám.
+# Denní sestavení jízdních řádů (Belgie, celé Česko s Prahou) pro backend. Výsledek jde do vydání „data“, server si ho stahuje sám.
 # GitHub plánované běhy zpožďuje i vynechává, proto cron zkouší každou hodinu a „gate“ pustí jen první běh
 # po BUILD_HOUR (UTC), kdy se dnes ještě nesestavovalo.
 name: Jízdní řády
@@ -64,8 +64,10 @@ jobs:
           mkdir -p out
           gh release download data -p manifest.json -D out --clobber 2>/dev/null || echo '{"regions":{}}' > out/manifest.json
           failed=0
-          for region in pid be; do
-            if node --max-old-space-size=12288 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
+          # po sobě, špičky paměti se nesčítají; samostatný pid už ne (je celý v czpid), ať GitHub zbytečně nezatěžujeme. Halda 4 GB: s větším limitem V8 jen
+          # hromadí nevyčištěný odpad (Belgie 16. 12.: 7,4 GB procesu místo 4,9)
+          for region in be czpid; do
+            if node --max-old-space-size=4096 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
               tar -czf "out/$region.tar.gz" -C data/tt "$region"
               sha=$(sha256sum "out/$region.tar.gz" | cut -d' ' -f1)
               file="$region-${sha:0:12}.tar.gz"

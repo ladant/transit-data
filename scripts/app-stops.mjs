@@ -180,3 +180,69 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
     lines: [...lines.values()].map((l) => [l.n, l.t, top(l.d, 2), ...(l.op ? [l.op] : []), ...(l.towns.size ? [top(l.towns, 1)[0]] : [])]).sort((a, b) => a[0].localeCompare(b[0], 'cs', { numeric: true }) || String(a[3]).localeCompare(String(b[3]))),
   };
 }
+
+// Sloučený region (PID + zbytek ČR): seznam PID zůstává, jak je (stejná čísla uzlů, obce a názvy – jinak by lidem zmizely oblíbené
+// zastávky). Sloupky, které v něm nejsou, se připojí k uzlu PID, se kterým je sestavení spojilo, nebo k uzlu PID stejného
+// názvu do BASE_M; ostatní zůstanou jako nové uzly.
+const BASE_M = 300;
+export function mergeBase(list, base) {
+  const nodes = base.nodes.map((n) => ({ ...n, s: [...n.s] }));
+  const owner = new Map(); // id sloupku -> uzel PID
+  const byName = new Map();
+  for (const n of nodes) {
+    for (const s of n.s) for (const g of s.g) owner.set(g, n);
+    const key = norm(n.n);
+    (byName.get(key) ?? byName.set(key, []).get(key)).push(n);
+  }
+  const used = new Set(nodes.map((n) => n.id));
+  const touched = new Set();
+  const added = [];
+  for (const node of list.nodes) {
+    const rest = node.s.filter((s) => !s.g.some((g) => owner.has(g)));
+    if (!rest.length) continue;
+    const shared = new Map();
+    for (const s of node.s) for (const g of s.g) { const o = owner.get(g); if (o) add(shared, o); }
+    let to = top(shared, 1)[0]
+      ?? (byName.get(norm(node.n)) ?? []).find((n) => dist([n.lat, n.lon], [node.lat, node.lon]) <= BASE_M);
+    if (!to) {
+      let id = node.id;
+      while (used.has(id)) id++;
+      used.add(id);
+      added.push({ ...node, id, s: rest });
+      continue;
+    }
+    to.s.push(...rest.map((s) => (node.n === to.n || s.n ? s : { ...s, n: node.n })));
+    if (node.l) to.l = [...new Set([...(to.l ?? []), ...node.l])].slice(0, 8);
+    const alt = [...(to.o ?? []), ...(node.o ?? []), ...(norm(node.n) === norm(to.n) ? [] : [node.n])];
+    if (alt.length) to.o = [...new Set(alt)];
+    touched.add(to);
+  }
+  for (const n of touched) { const x = placesOf(n); if (x) n.x = x; else delete n.x; }
+  const has = new Set(base.lines.map((l) => `${l[0]}|${l[1]}`));
+  const lines = [...base.lines, ...list.lines.filter((l) => l[3] !== 'pid' || !has.has(`${l[0]}|${l[1]}`))]
+    .sort((a, b) => a[0].localeCompare(b[0], 'cs', { numeric: true }));
+  return { ...list, nodes: [...nodes, ...added], lines };
+}
+
+// Letiště Praha stálo ve třech položkách a dvě z nich aplikace dávala do Kněževsi (zkouška 14. 12.): terminály se najdou
+// i pod jménem letiště a autobusová zastávka z CIS JŘ se stejným místem se přidá k Terminálu 1.
+const SAME_PLACE = [{ nodes: ['Terminál 1', 'Terminál 2'], also: 'Letiště Václava Havla', extra: 'Praha, Letiště Václava Havla', at: [50.106, 14.268] }];
+
+// Doplní obec ze seznamu PID (jízdní řád ji nenese, aplikace by ji hádala podle nejbližší vsi) a spojí známá místa.
+export function fixPlaces(list, pid) {
+  const town = new Map();
+  for (const n of pid?.nodes ?? []) if (n.m) for (const s of n.s) for (const g of s.g) town.set(g, n.m);
+  for (const n of list.nodes) {
+    const m = n.m ?? n.s.flatMap((s) => s.g).map((g) => town.get(g)).find(Boolean);
+    if (m) n.m = m;
+  }
+  for (const p of SAME_PLACE) {
+    const near = (n) => dist([n.lat, n.lon], p.at) <= 500;
+    const main = p.nodes.map((name) => list.nodes.find((n) => n.n === name && near(n))).filter(Boolean);
+    if (!main.length) continue;
+    for (const n of main) n.o = [...new Set([...(n.o ?? []), p.also])];
+    const i = list.nodes.findIndex((n) => n.n === p.extra && near(n));
+    if (i >= 0) main[0].s.push(...list.nodes.splice(i, 1)[0].s);
+  }
+  return list;
+}

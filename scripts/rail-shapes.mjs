@@ -1,14 +1,15 @@
 // Tvary tras vlaků po kolejích z OpenStreetMap pro dopravce, kteří tvary v GTFS nemají (SNCB).
 // Mezi každými dvěma po sobě jdoucími zastávkami se hledá nejkratší cesta po kolejích (A*), tvar spoje je jejich spojení.
 // Kde se zastávka ke kolejím nepřichytí, nebo nalezená cesta je proti přímé vzdálenosti nesmyslně dlouhá, zůstane
-// úsek rovný. Síť se stahuje z Overpass API (víc serverů, opakování) nejvýš jednou za týden; když stažení selže,
-// použije se starší uložená a bez ní zůstanou spojnice zastávek jako dřív – sestavení dat kvůli tomu nespadne.
+// úsek rovný. Síť se stáhne z Overpass API (víc serverů) JEDNOU a uloží se trvale (config/rail/rail-<region>.json, v repu):
+// koleje se mění zřídka, a denní stahování zatěžovalo cizí servery a sestavení padalo, když byly zrovna přetížené
+// (16. 12.: všechna tři zrcadla chyba / 502). Obnova jen výslovně: `node scripts/fetch-rail.mjs <region>` nebo RAIL_REFRESH=1.
+// Bez uložené sítě a při selhání stažení zůstanou spojnice zastávek – sestavení dat kvůli tomu nespadne.
 // Data © přispěvatelé OpenStreetMap, ODbL.
-import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const MIRRORS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-const MAX_AGE_MS = 7 * 86_400_000;
 const SNAP_M = 1000; // jak daleko od kolejí smí stanice být (francouzské stanice mají v datech SNCB souřadnice zaokrouhlené až o 500 m)
 const SNAP_K = 8; // kolik nejbližších bodů kolejí zkusit (souběžné koleje, odbočky)
 const CELL = 0.01; // mřížka pro hledání bodů (~1 km)
@@ -39,15 +40,17 @@ export function compactOverpass(json) {
   return { lat, lon, edges };
 }
 
-// Síť pro region: uložená (mladší než týden), jinak stáhnout; při chybě starší uložená, jinak null.
-export async function loadRailNet(bbox, cacheFile, { log = console.log, fetchImpl = fetch } = {}) {
-  let cached = null;
-  try {
-    const s = await stat(cacheFile);
-    cached = { at: s.mtimeMs, data: JSON.parse(await readFile(cacheFile, 'utf8')) };
-    if (Date.now() - cached.at < MAX_AGE_MS && String(cached.data.bbox) === String(bbox)) return railNet(cached.data);
-  } catch { /* není uložená */ }
-  for (let round = 0; round < 3; round++) {
+// Síť pro region: trvale uložená (storedFile, v repu), pak cache; stahuje se jen když žádná není (nebo při refresh).
+// Uložená síť platí bez ohledu na stáří; jiný bbox (změna konfigurace) se bere jako „není“, ale při selhání stažení poslouží.
+export async function loadRailNet(bbox, cacheFile, { storedFile = null, refresh = process.env.RAIL_REFRESH === '1', log = console.log, fetchImpl = fetch, waitMs = 30_000 } = {}) {
+  const read = async (f) => { try { return f ? JSON.parse(await readFile(f, 'utf8')) : null; } catch { return null; } };
+  const files = [storedFile, cacheFile].filter(Boolean);
+  const loaded = [];
+  for (const f of files) { const d = await read(f); if (d) loaded.push(d); }
+  const fresh = loaded.find((d) => String(d.bbox) === String(bbox));
+  if (fresh && !refresh) return railNet(fresh);
+  const cached = loaded[0] ? { data: loaded[0] } : null;
+  for (let round = 0; round < 2; round++) {
     for (const url of MIRRORS) {
       try {
         const res = await fetchImpl(url, { method: 'POST', headers: { 'User-Agent': 'odjezdy-data-build/1', 'Content-Type': 'application/x-www-form-urlencoded' }, body: `data=${encodeURIComponent(railQuery(bbox))}`, signal: AbortSignal.timeout(300_000) });
@@ -55,13 +58,12 @@ export async function loadRailNet(bbox, cacheFile, { log = console.log, fetchImp
         if (!res.ok || !text.startsWith('{')) throw new Error(`HTTP ${res.status}`);
         const data = { bbox, ...compactOverpass(JSON.parse(text)) };
         if (data.edges.length < 1000) throw new Error('málo kolejí');
-        await mkdir(dirname(cacheFile), { recursive: true });
-        await writeFile(cacheFile, JSON.stringify(data));
+        for (const f of files) { await mkdir(dirname(f), { recursive: true }); await writeFile(f, JSON.stringify(data)); }
         log(`koleje OSM: ${data.lat.length} bodů, ${data.edges.length / 2} úseků (${url})`);
         return railNet(data);
       } catch (e) { log(`koleje OSM: ${url} ${e.message}`); }
     }
-    await new Promise((r) => setTimeout(r, 30_000 * (round + 1)));
+    if (round < 1) await new Promise((r) => setTimeout(r, waitMs)); // po posledním kole se nečeká zbytečně
   }
   if (cached) { log('koleje OSM: stažení selhalo, beru starší uloženou síť'); return railNet(cached.data); }
   log('koleje OSM: bez sítě, vlaky zůstanou se spojnicemi zastávek');

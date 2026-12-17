@@ -55,6 +55,15 @@ class Interner {
   }
 }
 
+// Rostoucí řada celých čísel mimo haldu V8: všechna zastavení všech spojů v obyčejných polích zabírala několik GB.
+class Ints {
+  constructor() { this.a = new Int32Array(18); this.length = 0; }
+  push9(...v) {
+    if (this.length + 9 > this.a.length) { const next = new Int32Array(this.a.length * 2); next.set(this.a); this.a = next; }
+    for (let i = 0; i < 9; i++) this.a[this.length++] = v[i];
+  }
+}
+
 // built = výsledek buildRegion, stopList = výsledek appStops (uzly se stejnými ID jako tabule)
 export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zoom: 10 }, name = 'Belgie', license = 'CC BY 4.0', alerts = '', tidy = true } = {}) {
   const clean = tidy ? titleCase : (s) => s; // velká písmena upravit jen u belgických dopravců (v PID je „OC“ správně)
@@ -75,7 +84,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
   };
   const masks = meta.services.map(([, bits]) => maskB64(bits));
   const heads = new Interner();
-  const events = new Map(); // uzel -> [devítice za sebou]
+  const events = new Map(); // uzel -> Ints (devítice za sebou)
   const kinds = new Map();
   const spots = createSpots(); // místa částí uzlu (scripts/explore-spots.mjs)
   const variants = new Map(); // linka|tvar nebo uzly -> počet spojů
@@ -106,8 +115,8 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
         kinds.set(node.id, (kinds.get(node.id) ?? 0) | bit);
         spots.mark(stopId, node, bit);
         let ev = events.get(node.id);
-        if (!ev) events.set(node.id, (ev = []));
-        ev.push(m, Math.max(0, m - Math.floor(arr / 60)), ri, head, origin, svc, f, Math.max(0, m - first), Math.max(0, end - m));
+        if (!ev) events.set(node.id, (ev = new Ints()));
+        ev.push9(m, Math.max(0, m - Math.floor(arr / 60)), ri, head, origin, svc, f, Math.max(0, m - first), Math.max(0, end - m));
       }
       const vk = shapeId ? `${ri}|s:${shapeId}` : `${ri}|q:${seq.join(',')}`;
       variants.set(vk, (variants.get(vk) ?? 0) + 1);
@@ -138,10 +147,10 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
     const s = [];
     const d = [];
     for (const node of list) {
-      const ev = events.get(node.id);
+      const { a: ev, length } = events.get(node.id);
       const where = spots.field(node);
       s.push([node.id, node.n, node.lat, node.lon, kinds.get(node.id) ?? 0, ...(where ? [where] : [])]);
-      const order = Array.from({ length: ev.length / 9 }, (_, i) => i * 9)
+      const order = Array.from({ length: length / 9 }, (_, i) => i * 9)
         .sort((a, b) => ev[a] - ev[b] || ev[a + 2] - ev[b + 2] || ev[a + 3] - ev[b + 3] || ev[a + 5] - ev[b + 5]);
       const flat = [];
       let prevKey = '';
@@ -179,7 +188,7 @@ export function appExplore(built, stopList, { view = { center: [4.35, 50.85], zo
       for (const q of [...parts.keys()].sort()) emit(`${key}_${q}`, parts.get(q), depth + 1);
       return;
     }
-    tiles.set(key, { text, size });
+    tiles.set(key, { text: Buffer.from(text), size }); // mimo haldu
   };
   for (const k of [...base.keys()].sort()) emit(k, base.get(k).sort((a, b) => a.id - b.id), 0);
 
