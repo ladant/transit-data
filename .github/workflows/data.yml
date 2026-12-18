@@ -14,7 +14,7 @@ on:
         default: false
       regions:
         description: 'Které regiony sestavit (mezerou oddělené)'
-        default: 'be czpid'
+        default: 'be czpid sk'
 
 permissions:
   contents: write
@@ -72,7 +72,7 @@ jobs:
           if gh release download data -p src-cz-jmk.zip -O data/cache/cz-jmk.zip; then touch -d '1 day ago' data/cache/cz-jmk.zip; fi
           # po sobě, špičky paměti se nesčítají; samostatný pid už ne (je celý v czpid), ať GitHub zbytečně nezatěžujeme. Halda 4 GB: s větším limitem V8 jen
           # hromadí nevyčištěný odpad (Belgie 16. 12.: 7,4 GB procesu místo 4,9)
-          for region in ${{ inputs.regions || 'be czpid' }}; do
+          for region in ${{ inputs.regions || 'be czpid sk' }}; do
             # hotový region se ten den znovu nesestavuje (opakované pokusy po pádu jiného regionu by zbytečně zatěžovaly GitHub)
             if [ "${{ inputs.force }}" != "true" ] && [ "$(node -p 'JSON.parse(require("fs").readFileSync("out/manifest.json")).regions[process.argv[1]]?.built?.slice(0,10) ?? ""' "$region")" = "$(date -u +%F)" ]; then
               echo "$region už je dnes sestavený, přeskakuji"; continue

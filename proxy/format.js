@@ -60,7 +60,7 @@ export class UpstreamError extends Error {
 //   cz:jdf-655015  autobusy a MHD mimo PID a JMK podle licence CIS (je v ID spoje, v ČR jedinečná)
 //   cz:jmk, cz:czptt, pid  podle systému
 // Dřív uložené klíče jen s regionem („cz:1“, „be:3“, „pid:3“) platí dál – aplikace se ptá na obojí.
-export const regionOfId = (id) => (/^(gs|gt|stib):/.test(String(id)) ? 'be' : /^(jmk|jdf|czptt):/.test(String(id)) ? 'cz' : 'pid');
+export const regionOfId = (id) => (/^(gs|gt|stib):/.test(String(id)) ? 'be' : /^(jmk|jdf|czptt):/.test(String(id)) ? 'cz' : /^sk:/.test(String(id)) ? 'sk' : 'pid');
 const BE_OPERATORS = [['stib:', 'stib'], ['gs:delijn:', 'delijn'], ['gt:delijn:', 'delijn'], ['gs:tec:', 'tec'], ['gt:tec:', 'tec'], ['gs:nmbssncb:', 'sncb'], ['gt:nmbssncb:', 'sncb']];
 export const operatorOf = (id) => BE_OPERATORS.find(([p]) => String(id).startsWith(p))?.[1] ?? null;
 export function lineScope(stopId, tripId = null) {
@@ -69,6 +69,8 @@ export function lineScope(stopId, tripId = null) {
   if (licence) return `cz:jdf-${licence}`;
   if (trip.startsWith('jmk:')) return 'cz:jmk';
   if (trip.startsWith('czptt:')) return 'cz:czptt';
+  const sk = (trip || String(stopId)).match(/^sk:([a-z-]+):/)?.[1]; // Slovensko: rozsah podle zdroje (zsr, ba, bk, sad-…)
+  if (sk) return `sk:${sk}`;
   const region = regionOfId(stopId);
   const operator = region === 'be' ? operatorOf(stopId) : null;
   return operator ? `be:${operator}` : region;
