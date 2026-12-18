@@ -15,6 +15,13 @@ on:
       regions:
         description: 'Které regiony sestavit (mezerou oddělené)'
         default: 'be czpid sk'
+      only_search:
+        description: 'Jen hledání spojení (bez sestavení regionů; zdroje se stáhnou znovu). Spolu s force'
+        type: boolean
+        default: false
+      nets:
+        description: 'Které sítě pro hledání spojení sestavit (be, cz = Česko + Slovensko)'
+        default: 'be cz'
 
 permissions:
   contents: write
@@ -30,7 +37,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       # vždy nejnovější main: běh, který čekal ve frontě, musí vidět datum zapsané tím předchozím
       - uses: actions/checkout@v4
@@ -57,7 +64,7 @@ jobs:
           restore-keys: rail-
 
       - name: Sestavit a vydat
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && inputs.only_search != true
         env:
           GH_TOKEN: ${{ github.token }}
           BMC_API_KEY: ${{ secrets.BMC_API_KEY }}   # nepovinný, bez něj anonymní přístup
@@ -94,6 +101,47 @@ jobs:
           gh release upload data out/manifest.json --clobber
           if [ -f data/cache/cz-jmk.zip ]; then cp data/cache/cz-jmk.zip out/src-cz-jmk.zip; gh release upload data out/src-cz-jmk.zip --clobber; fi
           # staré archivy pryč (v manifestu už nejsou)
+          for a in $(gh release view data --json assets -q '.assets[].name'); do
+            [ "$a" = manifest.json ] || [ "$a" = src-cz-jmk.zip ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
+          done
+          exit $failed
+
+      # Hledání spojení: hotová síť a předpočítané přestupy pro server (server je jen stáhne; sám by je stavěl hodiny a gigabajty).
+      # Běží po datech ze stejných zdrojů (zipy v data/cache), jednou denně a síť; „cz“ je Česko i Slovensko. Tabulky chůze po chodnících
+      # (z OpenStreetMap, obnovují se ručně) leží ve vydání „walk“. Selhání jedné sítě neshodí druhou, předchozí soubory zůstávají.
+      - name: Hledání spojení
+        if: always() && steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BMC_API_KEY: ${{ secrets.BMC_API_KEY }}
+          TB_PARALLEL: '2'   # předpočet dne dnešního a zítřejšího souběžně (runner má 4 jádra a 16 GB)
+        run: |
+          mkdir -p out data/walk data/search data/cache
+          [ -f out/manifest.json ] || gh release download data -p manifest.json -D out --clobber 2>/dev/null || echo '{"regions":{}}' > out/manifest.json
+          gh release download walk -D data/walk --clobber 2>/dev/null || echo "::warning::Chybí vydání walk s tabulkami chůze, hledání měří chůzi vzdušnou čarou"
+          # záloha řádu IDS JMK pro výpadek jejich serveru (jako u sestavení dat); jen když zipy tohoto běhu chybí
+          if [ ! -f data/cache/cz-jmk.zip ] && gh release download data -p src-cz-jmk.zip -O data/cache/cz-jmk.zip 2>/dev/null; then touch -d '1 day ago' data/cache/cz-jmk.zip; fi
+          npm install --no-audit --no-fund
+          failed=0
+          for net in ${{ inputs.nets || 'be cz' }}; do
+            if [ "${{ inputs.force }}" != "true" ] && [ "$(node -p 'JSON.parse(require("fs").readFileSync("out/manifest.json")).search?.[process.argv[1]]?.built?.slice(0,10) ?? ""' "$net")" = "$(date -u +%F)" ]; then
+              echo "hledání $net už je dnes sestavené, přeskakuji"; continue
+            fi
+            # halda 6 GB pro sestavení sítě; předpočet přestupů běží ve vlastním procesu (3 GB, TB_HEAP)
+            if node --max-old-space-size=6144 scripts/build-search.mjs "$net"; then
+              tar -czf "out/search-$net.tar.gz" -C data/search "$net"
+              sha=$(sha256sum "out/search-$net.tar.gz" | cut -d' ' -f1)
+              file="search-$net-${sha:0:12}.tar.gz"
+              mv "out/search-$net.tar.gz" "out/$file"
+              gh release upload data "out/$file" --clobber
+              node -e 'const fs=require("fs");const [n,file,sha256]=process.argv.slice(1);const m=JSON.parse(fs.readFileSync("out/manifest.json"));const s=JSON.parse(fs.readFileSync("data/search/"+n+"/search.json"));(m.search??={})[n]={file,sha256,base:s.base,built:s.built};fs.writeFileSync("out/manifest.json",JSON.stringify(m))' "$net" "$file" "$sha"
+              ls -lh "out/$file"
+              gh release upload data out/manifest.json --clobber
+            else
+              echo "::error::Sestavení hledání $net selhalo, ve vydání zůstávají předchozí soubory"; failed=1
+            fi
+            rm -rf "data/search/$net"
+          done
           for a in $(gh release view data --json assets -q '.assets[].name'); do
             [ "$a" = manifest.json ] || [ "$a" = src-cz-jmk.zip ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
           done

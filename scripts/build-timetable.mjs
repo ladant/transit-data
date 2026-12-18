@@ -724,6 +724,8 @@ async function main() {
     feeds.push({ prefix: feed.prefix ?? '', skipLicences, skipLines, skipRoutes: feed.onlyMissingFrom ? routeIds.get(feed.onlyMissingFrom) : null, ownsStarts: feed.ownsStarts === true, node: feed.node, czechNames: feed.czechNames === true, cityPrefix: feed.cityPrefix ?? null, skipDuplicateTrains: feed.skipDuplicateTrains === true, noRouteColors: feed.noRouteColors === true, ownsTrips: feed.ownsTrips === true, primaryTrains: feed.primaryTrains === true, twinTrips: feed.twinTrips === true, yieldsTrips: feed.yieldsTrips === true, boardsExcludeBox: feed.boardsExcludeBox ?? null, grouped: feed.grouped, railShapes: feed.railShapes === true, geoFill: feed.geoFill === true, boardsExcludeIds: feed.boardsExcludeIds ? new RegExp(feed.boardsExcludeIds) : null, tracks: feed.tracks === true, open: () => readGtfsZip(readSync(path)) });
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
+  // --download-only: jen stáhnout zdroje do data/cache (hledání spojení je potřebuje, když se region ten den už sestavil dřív)
+  if (args.includes('--download-only')) { console.log(`${regionId}: zdroje stažené`); return; }
   const osmBox = config.osmStops;
   // uložené výchozí soubory (config/seed): Overpass z GitHubu často selže, cache se pak naplní z nich
   for (const n of [`osm-stops-${regionId}.json`, `geonames-${regionId}.json`]) {

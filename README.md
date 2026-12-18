@@ -1,7 +1,8 @@
 # transit-data
 
 Denně sestavované jízdní řády Prahy (PID) a Belgie ve formátu pro backend aplikace Odjezdy.
-Hotová data jsou ve vydání **data** (`manifest.json` a archivy po regionech).
+Hotová data jsou ve vydání **data** (`manifest.json` a archivy po regionech; `search-*.tar.gz` je síť pro hledání spojení
+– Belgie a Česko se Slovenskem) a ve vydání **walk** (tabulky chůze po chodnících z OpenStreetMap, obnovují se ručně).
 
 Tohle repo se generuje skriptem `deploy/data-repo/prepare.sh` z repa aplikace – skripty upravovat tam.
 

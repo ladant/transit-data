@@ -1,0 +1,186 @@
+// Jádro hledání spojení bez disku a sítě: stejné na serveru (service.js) i v telefonu (web/src/offline-worker.js).
+// ready() dá připravený balík { base, net, stops, byId, platformNo, planner, index, known }, nodes() mapu uzlů aplikace
+// (ID -> { s: [{ g: [ID sloupků] }] }), walkBetween metry po chodnících (telefon tabulku nemá).
+import { dayStart } from './live.js';
+import { exitHint } from './exit-hint.js';
+
+export const DAYS = 31; // hledat jde na 30 dní dopředu (okno začíná včerejškem)
+export const BASE_CHANGE = 180; // nejkratší přestup (s), než se bude počítat podle druhu a vzdálenosti
+
+// parametry GET /v1/search a /v1/search/legs -> dotaz; stejné čtení na serveru i v telefonu. null = chybný dotaz
+export function parseQuery(params, legsToo = false) {
+  const p = (k) => params.get(k);
+  const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(p('time') ?? '');
+  const ids = /^\d{1,12}(,\d{1,12}){0,39}$/; // víc uzlů = kterýkoli z nich
+  if (!ids.test(p('from') ?? '') || !ids.test(p('to') ?? '') || !/^20\d{6}$/.test(p('date') ?? '') || !time) return null;
+  const int = (k, min, max, def) => (p(k) === null ? def : Math.min(max, Math.max(min, Math.floor(Number(p(k))) || 0)));
+  const q = { from: p('from'), to: p('to'), date: p('date'), time: time[1] * 3600 + time[2] * 60, arrive: p('arrive') === '1',
+    transfers: int('transfers', 0, 7, 7), extra: int('extra', -5, 15, 0) * 60, lucky: int('lucky', 0, 99, 2), long: p('long') === '1', quick: p('quick') === '1', after: Number(p('after')) || null, before: Number(p('before')) || null };
+  // od polohy: okolní stanice a minuty chůze k nim ("id~s,…"); poloha sama se neposílá
+  if (p('near')) {
+    if (!/^\d{1,12}~\d{1,4}(,\d{1,12}~\d{1,4}){0,11}$/.test(p('near'))) return null;
+    q.near = p('near').split(',').map((s) => { const [id, sec] = s.split('~'); return { id, sec: Number(sec) }; });
+  }
+  if (p('via')) { if (!ids.test(p('via'))) return null; q.via = p('via'); }
+  // druhy dopravy, kterými uživatel jet nechce
+  const skip = (p('skip') ?? '').split(',').filter((k) => ['tram', 'bus', 'trolleybus', 'train', 'metro', 'other'].includes(k));
+  if (skip.length) q.skip = skip;
+  // linky skryté v aplikaci
+  const hide = (p('hide') ?? '').split(',').filter((k) => /^[a-z]{2,4}(:[a-z0-9-]{1,20})?:[^:]{1,12}$/.test(k)).slice(0, 100);
+  if (hide.length) q.hide = hide;
+  if (!legsToo) return q;
+  const legs = params.getAll('leg');
+  if (!legs.length || legs.length > 24 || !legs.every((s) => /^(r|w)~[^~]{1,200}(~[^~]{1,80}){3}$/.test(s))) return null;
+  return { ...q, legs, i: int('i', 0, 11, 0) };
+}
+
+// Číslo u českých vlaků (CZPTT) je kolej ze státního řádu, stanice ho cestujícím často vůbec neukazují – nepoužívá se.
+// Kde vlak staví i podle PID, platí PID: jeho nástupiště z řádu, živé doplní server (service.js).
+const PID_TRAIN = /^U\d+Z3\d\d$/;
+
+// Stanice bez koleje: uzel aplikace nemá všechny koleje ze sítě (např. „13a“ na hlavním nádraží)
+export const stationOf = (stopId) => String(stopId).replace(/:platform:.*$/, '');
+
+// czptt stanice -> vlakové zastávky PID v témže uzlu aplikace: { ids, p }
+export function railStations(nodes) {
+  const out = new Map();
+  for (const n of nodes) {
+    const z = n.s.filter((s) => s.g.some((id) => PID_TRAIN.test(id)));
+    if (!z.length) continue;
+    const info = { ids: z.flatMap((s) => s.g.filter((id) => PID_TRAIN.test(id))), p: z.length === 1 ? z[0].p ?? null : null };
+    for (const s of n.s) for (const id of s.g) if (id.startsWith('czptt:')) out.set(stationOf(id), info);
+  }
+  return out;
+}
+
+export function platformInfo(stopId, platform, pid) {
+  return { platform: String(stopId).startsWith('czptt:') ? pid?.p ?? null : platform };
+}
+
+export async function askSearch(search, params, legs = false) {
+  const q = parseQuery(params, legs);
+  if (!q) return { error: 'bad_query' };
+  return legs ? search.alternatives(q) : search.search(q);
+}
+
+export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, now = Date.now, liveAt = () => 0 }) {
+  // ID uzlu z aplikace -> indexy zastávek balíku
+  function platforms(b, nodeId) {
+    const found = new Set();
+    // víc uzlů („Jihlava, kterékoli nádraží“): ID oddělená čárkou
+    for (const one of String(nodeId).split(',')) for (const s of nodes().get(one)?.s ?? []) for (const id of s.g) { const i = b.byId.get(id); if (i !== undefined) found.add(i); }
+    return found;
+  }
+
+  // den, stanice a volby z dotazu telefonu -> dotaz plánovače
+  async function prepare(q) {
+    const b = await ready();
+    const from = platforms(b, q.from), to = platforms(b, q.to), via = q.via ? platforms(b, q.via) : null;
+    if (!from.size || !to.size || (via && !via.size)) return { error: 'unknown_stop' };
+    const day = Math.round((Date.UTC(+q.date.slice(0, 4), +q.date.slice(4, 6) - 1, +q.date.slice(6, 8)) - Date.UTC(+b.base.slice(0, 4), +b.base.slice(4, 6) - 1, +b.base.slice(6, 8))) / 86_400_000);
+    if (!(day >= 0 && day < DAYS)) return { error: 'out_of_range' };
+    const midnight = dayStart(b.base, day, tz);
+    const rel = (ms) => Math.round(ms / 1000 - midnight), ms = (t) => (midnight + t) * 1000;
+    const query = { from: [...from.keys()], to: [...to.keys()], day, time: q.time, arriveBy: q.arrive, walkM: walkBetween(q.from, q.to), minChange: BASE_CHANGE, extra: q.extra ?? 0, lucky: q.lucky ?? 0, long: q.long ?? false, maxTransfers: q.transfers ?? 7, ...(q.skip?.length || q.hide?.length ? { exclude: { kinds: q.skip, lines: q.hide } } : {}) };
+
+    const platformOf = (i) => b.platformNo.get(b.stops[i].id) ?? null;
+    const place = (i) => ({ id: b.stops[i].id, name: b.stops[i].name, ...platformInfo(b.stops[i].id, platformOf(i), b.rail?.get(stationOf(b.stops[i].id))), lat: b.stops[i].lat, lon: b.stops[i].lon });
+    const live = (g, at) => b.known.has(g) && Math.abs(at - now()) < 12 * 3_600_000;
+    // úsek pro telefon; ref = čím ho telefon pošle zpátky (ID spoje a zastávek se po přestavění balíku nemění)
+    // síť se čte až tady: mezi přípravou dotazu a odpovědí mohla přijít nová zpoždění (jiné vzory) a stará by je neznala
+    const leg = (l, net = b.planner.net) => (l.type === 'walk'
+      ? { type: 'walk', from: place(l.from), to: place(l.to), dep: ms(l.dep), arr: ms(l.arr), ref: `w~${b.stops[l.from].id}~${b.stops[l.to].id}~${ms(l.dep)}~${ms(l.arr)}` }
+      : { type: 'ride', trip: net.tripIds[l.tripIndex], line: l.line?.name ?? '?', scope: l.line?.scope, kind: l.line?.kind ?? 'train', ...(l.line?.carrier ? { carrier: l.line.carrier, route: l.line.route } : {}), ...(l.line?.color ? { color: l.line.color, textColor: l.line.textColor } : {}), head: b.stops[net.patStops[net.patStart[l.pattern + 1] - 1]].name,
+        from: place(l.from), to: place(l.to), dep: ms(l.dep), arr: ms(l.arr), depDelay: l.depDelay, arrDelay: l.arrDelay, live: live(l.tripIndex, ms(l.dep)),
+        ref: `r~${net.tripIds[l.tripIndex]}~${b.stops[l.from].id}~${b.stops[l.to].id}~${ms(l.dep)}` });
+    // u druhé a další jízdy, kudy se k ní jde
+    const conn = (c) => {
+      let prev = null;
+      const legs = c.legs.map((l) => {
+        const out = leg(l);
+        if (l.type !== 'ride') return out;
+        const hint = prev && exitHint(b.stops[prev.to], b.stops[l.from]);
+        prev = l;
+        return { ...out, ...(hint ? { hint } : {}), ...(l.lucky !== undefined ? { lucky: l.lucky } : {}), ...(l.xfer ? { xfer: l.xfer } : {}) };
+      });
+      return { depart: ms(c.depart), arrive: ms(c.arrive), transfers: c.transfers, legs };
+    };
+    // dopravci, jejichž řády na vybraný den ještě nesahají
+    const short = (b.ends ?? []).filter(([, last]) => last < day).map(([name]) => name);
+    return { b, query, rel, leg, conn, via: via && [...via.keys()], short };
+  }
+
+  // Poslední den, pro který mají řády obě strany (kalendář dál nepustí). Po zastávkách: někde jsou na měsíc, jinde na dva týdny.
+  async function until({ from, to }) {
+    const b = await ready();
+    if (!b.lastDay) {
+      const { patStart, patStops, patTripStart, tripSvc, svcMask, nStops } = b.planner.net;
+      b.lastDay = new Int8Array(nStops).fill(-1);
+      for (let p = 0; p < patStart.length - 1; p++) {
+        let mask = 0;
+        for (let t = patTripStart[p]; t < patTripStart[p + 1]; t++) mask |= svcMask[tripSvc[t]];
+        const last = 31 - Math.clz32(mask);
+        for (let i = patStart[p]; i < patStart[p + 1]; i++) if (last > b.lastDay[patStops[i]]) b.lastDay[patStops[i]] = last;
+      }
+    }
+    const sides = [from, to].filter(Boolean).map((id) => Math.max(-1, ...[...platforms(b, id)].map((s) => b.lastDay[s]))).filter((d) => d >= 0);
+    if (!sides.length) return { until: null };
+    const day = Date.UTC(+b.base.slice(0, 4), +b.base.slice(4, 6) - 1, +b.base.slice(6, 8)) + Math.min(...sides) * 86_400_000;
+    return { until: new Date(day).toISOString().slice(0, 10) };
+  }
+
+  // q = { from, to (ID uzlů), date 'YYYYMMDD', time (s od půlnoci), arrive, transfers, extra (s), after | before (ms) }
+  async function search(q) {
+    const c = await prepare(q);
+    if (c.error) return c;
+    const { b, query, rel, conn } = c;
+    // další stránka: později = odjezd po posledním zobrazeném, dřív = příjezd před prvním
+    if (q.after) Object.assign(query, { arriveBy: false, time: rel(q.after) + 1 });
+    if (q.before) Object.assign(query, { arriveBy: true, time: rel(q.before) - 1 });
+    // quick = hned základní seznam (bez variant), úplná odpověď ho pak doplní; prošlá okna se nepočítají znovu
+    const count = q.after || q.before ? 4 : q.quick ? 4 : 6, budget = 600; // ms: po nich rychlá odpověď nečeká na víc
+    // od polohy: startem jsou zastávky okolních stanic, každá s časem chůze (jedno hledání přes všechny)
+    let origin = null;
+    if (q.near) {
+      const access = new Map();
+      origin = new Map();
+      for (const { id, sec } of q.near) {
+        const stops = [...platforms(b, id)];
+        if (stops.some((s) => query.to.includes(s))) continue;
+        for (const s of stops) if (!access.has(s) || access.get(s) > sec) { access.set(s, sec); origin.set(s, id); }
+      }
+      if (access.size) Object.assign(query, { from: [...access.keys()], access, walkM: undefined });
+      else origin = null;
+    }
+    const run = (one) => (c.via ? b.planner.via(one, c.via, { count: q.quick ? 1 : Math.min(count, 4) })
+      : q.quick && !q.after && !q.before ? b.planner.connections(one, { count, variants: false, budget })
+        : b.planner.connections(one, { count, dir: q.before ? 'earlier' : q.after ? 'later' : undefined }));
+    const done = (connections) => ({ connections, liveAt: liveAt() || null, ...(c.short.length ? { short: c.short } : {}) });
+    return done(run(query).map((found) => {
+      const out = conn(found), first = origin?.get(found.legs[0].from);
+      return first === undefined ? out : { ...out, walk: { id: first, sec: query.access.get(found.legs[0].from) } };
+    }));
+  }
+
+  // Jiné spoje i-té jízdy cesty (q.legs = ref úseků): u každého, jestli sedí na sousední, a celá cesta po výměně
+  async function alternatives(q) {
+    const c = await prepare(q);
+    if (c.error) return c;
+    const { b, query, rel, leg, conn } = c;
+    const refs = q.legs.map((s) => {
+      const p = s.split('~');
+      if (p[0] === 'w') return { type: 'walk', from: b.byId.get(p[1]), to: b.byId.get(p[2]), dep: rel(+p[3]), arr: rel(+p[4]) };
+      return { type: 'ride', tripIndex: b.index.get(p[1]), from: b.byId.get(p[2]), to: b.byId.get(p[3]), dep: rel(+p[4]) };
+    });
+    const bad = refs.some((r) => r.from === undefined || r.to === undefined || (r.type === 'ride' && r.tripIndex === undefined));
+    const trip = bad ? null : b.planner.restore(query.day, refs);
+    if (!trip || !(q.i >= 0 && q.i < trip.legs.filter((l) => l.type === 'ride').length)) return { error: 'gone' };
+    const options = b.planner.alternatives(query, trip, q.i).map((o) => {
+      const next = o.current ? trip : b.planner.swap(query, trip, q.i, o);
+      return { leg: leg(o), current: o.current, fits: o.fits, result: next.broken ? null : conn({ ...next, transfers: next.legs.filter((l) => l.type === 'ride').length - 1 }) };
+    });
+    return { options };
+  }
+
+  return { search, alternatives, until };
+}
