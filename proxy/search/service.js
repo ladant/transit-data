@@ -99,7 +99,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     const { net, stops, ends = [], name } = cached(base);
     const byId = new Map(stops.map((s, i) => [s.id, i]));
     const platformNo = new Map(nodesById().flatMap((n) => n.s.flatMap((s) => (s.p ? s.g.map((id) => [id, s.p]) : []))));
-    built = { base, ends, net, stops, byId, platformNo, planner: makePlanner(net), rail: railStations(nodesById()), index: new Map(net.tripIds.map((id, g) => [id, g])), known: new Set() };
+    built = { base, ends, net, stops, byId, platformNo, planner: makePlanner(net), rail: railStations(nodesById()), index: new Map(net.tripIds.map((id, g) => [id, g])), known: new Set(), fed: new Map(), liveSet: false };
     liveAt = 0;
     if (fast && dirOf() && name) prepareFast(built, name).catch((e) => log(`hledání: přestupy: ${e.message}`));
     return built;
@@ -108,8 +108,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   async function refreshLive(b) {
     if (now() - liveAt < LIVE_MS) return;
     liveJob ??= (async () => {
-      const changes = [], known = new Set(), reports = new Map();
-      let ok = false;
+      const changes = [], known = new Set(), reports = new Map(), t0 = Date.now();
+      let ok = false, fresh = false;
       live?.retain(feeds.map((f) => f.id));
       if (live) await live.wake(feeds.map((f) => f.id), now() - liveAt >= STALE_MS ? 3000 : LIVE_WAIT_MS).catch(() => {});
       // feedy se zpožděním (-tu) sítě; podle zipů by to na serveru nešlo (hotová síť je bez GTFS zipů) a „-rest“ (zbytek JDF) sdílí feed s hlavním zipem
@@ -117,9 +117,17 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
         if (live) { // sdílená data tabulí: žádné další stahování
           const l = live.latest(feed.id);
           if (!l || now() - l.at > STALE_MS) continue;
-          const out = changesFromFeed(b.net, l.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known, prefix: feed.prefix ?? '' });
-          changes.push(...out.changes);
-          for (const [k, v] of out.reports) reports.set(k, v);
+          // feed, který se od minula nezměnil, se nepřepočítává (přepočet PID zabere sekundy procesoru a zastavuje server)
+          let hit = b.fed.get(feed.id);
+          if (hit?.at !== l.at) {
+            const ids = new Set();
+            hit = { at: l.at, ids, out: changesFromFeed(b.net, l.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known: ids, prefix: feed.prefix ?? '' }) };
+            b.fed.set(feed.id, hit);
+            fresh = true;
+          }
+          changes.push(...hit.out.changes);
+          for (const [k, v] of hit.out.reports) reports.set(k, v);
+          for (const g of hit.ids) known.add(g);
           ok = true;
           continue;
         }
@@ -131,10 +139,11 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
           const out = changesFromFeed(b.net, data.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known, prefix: feed.prefix ?? '' });
           changes.push(...out.changes);
           for (const [k, v] of out.reports) reports.set(k, v);
-          ok = true;
+          ok = fresh = true;
         } catch (e) { log(`hledání: živá data ${feed.id}: ${e.message}`); }
       }
-      if (ok) { b.planner.setLive(bridgeChanges(b.net, changes, reports)); b.known = known; } // vlaky přes hranici dostanou i hlášení dvojčete
+      const t1 = Date.now();
+      if (ok && (fresh || !b.liveSet)) { b.liveSet = true; const all = bridgeChanges(b.net, changes, reports); const t2 = Date.now(); b.planner.setLive(all); b.known = known; if (process.env.HLEDANI_PROFIL) log(`hledání: živá data ${all.length} změn: feedy ${t1 - t0} ms, dvojčata ${t2 - t1} ms, síť ${Date.now() - t2} ms`); } // vlaky přes hranici dostanou i hlášení dvojčete
       liveAt = now();
     })().finally(() => { liveJob = null; });
     // Po delší pauze se na nová zpoždění čeká (první načtení až 3,5 s), pokud už nějaká jsou, jen do 1 s: pomalý dopravce
