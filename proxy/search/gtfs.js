@@ -104,7 +104,7 @@ function nodeTransfers(stops, transfers, walk) {
   stops.forEach((s, i) => (byNode.get(s.node) ?? byNode.set(s.node, []).get(s.node)).push(i));
   for (const list of byNode.values()) {
     if (list.length < 2 || list.length > 60) continue;
-    for (const a of list) for (const b of list) if (a !== b && !stops[a].exits && !stops[b].exits) transfers.push({ from: a, to: b, sec: walkSecs(walk(stops[a], stops[b])) });
+    for (const a of list) for (const b of list) if (a !== b && !stops[a].exits && !stops[b].exits) transfers.push({ from: a, to: b, sec: walkSecs(walk(stops[a], stops[b]), 0) });
   }
 }
 

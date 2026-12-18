@@ -11,7 +11,8 @@ import { createQuery, DAYS, railStations, stationOf } from './query.js';
 import { spawn } from 'node:child_process';
 import { setPriority } from 'node:os';
 import { deserializeTransfers, makeTripBased } from './tb.js';
-import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
+import { gzip, brotliCompress, constants } from 'node:zlib';
+import { promisify } from 'node:util';
 import { serialize, deserialize, withoutFar, slimFootpaths } from './net.js';
 import { makePlanner } from './planner.js';
 import { changesFromFeed } from './live.js';
@@ -174,10 +175,12 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     kalendar: ['svcMask'],
   };
   const squeeze = {
-    br: (raw) => brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
-    gzip: (raw) => gzipSync(raw),
+    // asynchronně (vlákna zlibu): na serveru s jedním jádrem stlačení balíku trvá desítky sekund a synchronně by zastavilo
+    // všechno ostatní včetně tabulí (18. 12.: offline cz 18 s, be 24 s, hledání mezitím čekala)
+    br: (raw) => promisify(brotliCompress)(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
+    gzip: (raw) => promisify(gzip)(raw),
   };
-  const squeezed = new Map(); // otisk + kódování -> stlačená data; nezměněné části se nestlačují znovu
+  const squeezed = new Map(); // otisk + kódování -> příslib stlačených dat; nezměněné části se nestlačují znovu, souběžné žádosti sdílejí jeden výpočet
   const raws = new Map(); // long -> { base, parts: [{ name, hash, data }] }
   function parts(b, long) {
     if (raws.get(long)?.base !== b.base) {
@@ -192,16 +195,17 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return raws.get(long).parts;
   }
   // long = i s delšími přesuny pěšky; encoding = 'br' (menší) nebo 'gzip'; want = jméno části
-  function pack(long = false, encoding = 'gzip', want = null) {
+  async function pack(long = false, encoding = 'gzip', want = null) {
     const b = load();
     const zipped = (p) => {
       const key = `${p.hash} ${encoding}`;
-      if (!squeezed.has(key)) squeezed.set(key, squeeze[encoding](p.data));
+      if (!squeezed.has(key)) squeezed.set(key, squeeze[encoding](p.data).catch((e) => { squeezed.delete(key); throw e; }));
       return squeezed.get(key);
     };
     const list = parts(b, long);
-    if (want) { const p = list.find((one) => one.name === want); return p ? { encoding, data: zipped(p) } : null; }
-    return { base: b.base, days: DAYS, tz, ends: b.ends, long, parts: list.map((p) => ({ name: p.name, hash: p.hash, size: zipped(p).length, raw: p.data.length })) };
+    if (want) { const p = list.find((one) => one.name === want); return p ? { encoding, data: await zipped(p) } : null; }
+    const sizes = await Promise.all(list.map(async (p) => (await zipped(p)).length));
+    return { base: b.base, days: DAYS, tz, ends: b.ends, long, parts: list.map((p, i) => ({ name: p.name, hash: p.hash, size: sizes[i], raw: p.data.length })) };
   }
 
   // Po startu serveru: postavit balík a jedním hledáním oběma směry i zrcadlenou síť, ať první uživatel nečeká
@@ -210,6 +214,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     b.planner.search({ from: [0], to: [n - 1], day: 1, time: 43_200 });
     nodesById();
     refreshLive(b).catch((e) => log(`hledání: živá data: ${e.message}`));
+    // balík pro telefon se stlačí předem na pozadí, ať ho první telefon po restartu nečeká (a nic neblokuje)
+    for (const enc of ['br', 'gzip']) pack(false, enc).catch((e) => log(`hledání: balík pro telefon: ${e.message}`));
   }
 
   // Kudy při přestupu mezi dvěma zastávkami (sledované cesty); undefined = zastávky z jiné sítě

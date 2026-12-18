@@ -10,7 +10,8 @@ export function distM(a, b) {
 // čarou a pomalost kryla zacházku; s délkami po chodnících by se počítala dvakrát.
 export const WALK_SPEED = 1.2;
 export const WALK_BASE = 60;
-export const walkSecs = (m) => Math.round(WALK_BASE + (Number.isFinite(m) ? m / WALK_SPEED : 0));
+// base: u přestupu mezi sloupky téže stanice se pevná minuta nepřidává (jsou u sebe, nikdo se nemusí zorientovat; Palmovka 3 → 8, 18. 12.)
+export const walkSecs = (m, base = WALK_BASE) => Math.round(base + (Number.isFinite(m) ? m / WALK_SPEED : 0));
 
 // přestup na téže zastávce: vlakové stanice podle počtu nástupišť (dlouhé podchody), ostatní 2 min (zpoždění v provozu)
 export const defaultChange = (train, platforms) => (!train ? 120 : platforms >= 20 ? 360 : platforms >= 10 ? 300 : 240);
