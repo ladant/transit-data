@@ -17,6 +17,7 @@ import { serialize, deserialize, withoutFar, slimFootpaths } from './net.js';
 import { makePlanner } from './planner.js';
 import { changesFromFeed } from './live.js';
 import { bridgeChanges } from './twins.js';
+import { encodeDelays } from './delays.js';
 import { decodeFeed } from '../timetable/gtfs-rt.js';
 import { pickSource } from '../timetable/source.js';
 
@@ -143,7 +144,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
         } catch (e) { log(`hledání: živá data ${feed.id}: ${e.message}`); }
       }
       const t1 = Date.now();
-      if (ok && (fresh || !b.liveSet)) { b.liveSet = true; const all = bridgeChanges(b.net, changes, reports); const t2 = Date.now(); b.planner.setLive(all); b.known = known; if (process.env.HLEDANI_PROFIL) log(`hledání: živá data ${all.length} změn: feedy ${t1 - t0} ms, dvojčata ${t2 - t1} ms, síť ${Date.now() - t2} ms`); } // vlaky přes hranici dostanou i hlášení dvojčete
+      if (ok && (fresh || !b.liveSet)) { b.liveSet = true; const all = bridgeChanges(b.net, changes, reports); const t2 = Date.now(); b.planner.setLive(all); b.known = known; b.delays = null; b.liveChanges = all; if (process.env.HLEDANI_PROFIL) log(`hledání: živá data ${all.length} změn: feedy ${t1 - t0} ms, dvojčata ${t2 - t1} ms, síť ${Date.now() - t2} ms`); } // vlaky přes hranici dostanou i hlášení dvojčete
       liveAt = now();
     })().finally(() => { liveJob = null; });
     // Po delší pauze se na nová zpoždění čeká (první načtení až 3,5 s), pokud už nějaká jsou, jen do 1 s: pomalý dopravce
@@ -217,6 +218,19 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return { base: b.base, days: DAYS, tz, ends: b.ends, long, parts: list.map((p, i) => ({ name: p.name, hash: p.hash, size: sizes[i], raw: p.data.length })) };
   }
 
+  // Živá zpoždění pro telefon (GET /v1/delays): hotové změny z posledního přepočtu, kódované proti balíku; null = zatím nejsou
+  async function delays() {
+    const b = load();
+    await refreshLive(b); // nejvýš jednou za minutu (LIVE_MS), jinak hotové
+    if (!b.liveChanges) return null;
+    if (!b.delays) {
+      const ids = parts(b, false).find((p) => p.name === 'cisla').hash;
+      const body = JSON.stringify(encodeDelays(b.net, b.liveChanges, b.known, { ids, at: liveAt }));
+      b.delays = promisify(gzip)(body).then((gz) => ({ at: liveAt, gz, etag: `"${createHash('sha1').update(gz).digest('hex').slice(0, 16)}"` }));
+    }
+    return b.delays;
+  }
+
   // Po startu serveru: postavit balík a jedním hledáním oběma směry i zrcadlenou síť, ať první uživatel nečeká
   function warm() {
     const b = load(), n = b.net.stopNode.length;
@@ -246,7 +260,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return { name, base, days, tz, built: new Date(now()).toISOString() };
   }
 
-  return { search, alternatives, until: query.until, hint, warm, knows, pack, prepareFiles };
+  return { search, alternatives, until: query.until, hint, warm, knows, pack, delays, prepareFiles };
 }
 
 // jeden předpočet najednou i přes víc sítí (Belgie, Česko)
@@ -268,5 +282,5 @@ export function combineSearch(list) {
   const pick = (q) => list.find((s) => s.knows(q.from)) ?? list[0];
   const pack = (region, long, encoding, want) => (list.find((s) => s.region === region) ?? (list.some((s) => s.region) ? null : list[region === 'cz' ? 1 : 0]))?.pack(long, encoding, want);
   const hint = (from, to) => { for (const s of list) { const h = s.hint(from, to); if (h !== undefined) return h; } return undefined; };
-  return { search: (q) => pick(q).search(q), alternatives: (q) => pick(q).alternatives(q), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, warm: () => { for (const s of list) s.warm(); } };
+  return { search: (q) => pick(q).search(q), alternatives: (q) => pick(q).alternatives(q), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, delays: (region) => (list.find((s) => s.region === region) ?? (list.some((s) => s.region) ? null : list[region === 'cz' ? 1 : 0]))?.delays(), warm: () => { for (const s of list) s.warm(); } };
 }

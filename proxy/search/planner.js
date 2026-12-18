@@ -72,7 +72,10 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   // Trip-Based, null = nevím (není předpočet nebo jiné nastavení) – volající pak použije latestDeparture.
   function reachable(q, from, to, t, deadline, maxRides) {
     const n = norm(q.day, t), engine = !q.long && !q.extra && (q.minChange ?? 0) === 180 ? fast.get(n.d) : null;
-    if (!engine) return null;
+    if (!engine) { // bez Trip-Based (telefon): jeden dopředný běh RAPTORu odpoví přesně a stojí zlomek zpětného hledání nejpozdějšího odjezdu
+      const r = fwd(from, to, n.d, n.t, false, { minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, maxRides, skip: skipOf(q.exclude), access: q.access });
+      return r.arrival < INF && n.offset + r.arrival <= deadline;
+    }
     bounds ??= makeBounds(live);
     const found = engine.profile(from, to, n.t, n.t + 3600, { maxRides, skip: skipOf(q.exclude), access: q.access, lb: bounds(to, null) });
     return found.some((r) => n.offset + r.arrive <= deadline);
