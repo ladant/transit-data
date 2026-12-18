@@ -84,7 +84,14 @@ export function mirrorChanges(net, mirrored, changes) {
 }
 
 // půlnoc místního dne v sekundách od 1970 (GTFS: časy se počítají od „poledne minus 12 h“)
+const dayStartCache = new Map(); // Intl.DateTimeFormat se vytvářel při každém hlášení (70 % času přepočtu zpoždění na serveru)
 export function dayStart(ymd, days, tz = 'Europe/Brussels') {
+  const key = `${ymd}|${days}|${tz}`;
+  let v = dayStartCache.get(key);
+  if (v === undefined) { if (dayStartCache.size > 200) dayStartCache.clear(); v = dayStartNow(ymd, days, tz); dayStartCache.set(key, v); }
+  return v;
+}
+function dayStartNow(ymd, days, tz) {
   const noon = Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8) + days, 12);
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(noon).map((x) => [x.type, x.value]));
   const offset = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - noon;
