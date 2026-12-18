@@ -14,7 +14,7 @@
 //   links.json         { trains: { idSpojePID: [[idCelostátního, dny, { pořadíPID: pořadí }]] }, twins: [[[idSpoje, dny]…]] }
 //                      kam patří živá data: vlak PID sloučený do celostátního; varianty téhož spoje JMK v jiné dny (jen když něco je)
 // Časy jsou sekundy od začátku provozního dne (mohou přesáhnout 24 h), viz proxy/timetable/gtfs-time.js.
-import { readFile, writeFile, mkdir, rm, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, stat, copyFile } from 'node:fs/promises';
 import { appendFileSync, mkdtempSync, readFileSync as readSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -725,6 +725,11 @@ async function main() {
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
   const osmBox = config.osmStops;
+  // uložené výchozí soubory (config/seed): Overpass z GitHubu často selže, cache se pak naplní z nich
+  for (const n of [`osm-stops-${regionId}.json`, `geonames-${regionId}.json`]) {
+    const dst = join(root, 'data', 'cache', n), src = join(root, 'config', 'seed', n);
+    if (!existsSync(dst) && existsSync(src)) { await mkdir(dirname(dst), { recursive: true }); await copyFile(src, dst); }
+  }
   const osm = stopTexts.length && osmBox && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(osmBox, join(root, 'data', 'cache', `osm-stops-${regionId}.json`))) : null;
   const geonames = stopTexts.length && osmBox ? await loadGeoNamesTowns(join(root, 'data', 'cache', `geonames-${regionId}.json`)) : null;
   const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames) : null;
