@@ -1,10 +1,13 @@
 # Denní sestavení jízdních řádů (Belgie, celé Česko s Prahou) pro backend. Výsledek jde do vydání „data“, server si ho stahuje sám.
-# GitHub plánované běhy zpožďuje i vynechává, proto cron zkouší každou hodinu a „gate“ pustí jen první běh
-# po BUILD_HOUR (UTC), kdy se dnes ještě nesestavovalo.
+# Čas: hned jak vyjde nový řád PID (denně kolem 4:07 našeho času, TEC 4:06), ať je hotovo před ranní špičkou. Dřív (třeba ve 3:00) by data byla
+# o den starší. GitHub plánované běhy zpožďuje i vynechává, proto cron zkouší nad ránem po 20 minutách a pak každou hodinu; „gate“ pustí jen
+# první běh po BUILD_HOUR (UTC), kdy se dnes ještě nesestavovalo a PID už nový řád vydal (od LATE_HOUR se na něj nečeká).
+# Nová data se vydají najednou až na konci (krok „Vydat“): server se kvůli nim restartuje jednou, ne po každé části zvlášť.
 name: Jízdní řády
 
 on:
   schedule:
+    - cron: '9,29,49 2-4 * * *'
     - cron: '23 * * * *'
   workflow_dispatch:          # tlačítko v Actions i externí cron (docs/CRON.md)
     inputs:
@@ -33,6 +36,8 @@ concurrency:
 env:
   DAYS: '14'
   BUILD_HOUR: '2'
+  LATE_HOUR: '5'
+  PID_URL: https://data.pid.cz/PID_GTFS.zip
 
 jobs:
   build:
@@ -48,8 +53,15 @@ jobs:
         id: gate
         run: |
           if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if [ "$(date -u +%-H)" -ge "$BUILD_HOUR" ] && [ "$(cat data-build.txt 2>/dev/null)" != "$(date -u +%F)" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::Dnes už sestaveno nebo je moc brzy, přeskakuji"; fi
+          skip() { echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::$1, přeskakuji"; exit 0; }
+          hour=$(date -u +%-H)
+          [ "$hour" -ge "$BUILD_HOUR" ] || skip "Je moc brzy"
+          [ "$(cat data-build.txt 2>/dev/null)" != "$(date -u +%F)" ] || skip "Dnes už sestaveno"
+          if [ "$hour" -lt "$LATE_HOUR" ]; then
+            pid=$(curl -sIL --max-time 20 "$PID_URL" | tr -d '\r' | sed -n 's/^last-modified: //Ip' | tail -1)
+            [ "$(date -u -d "${pid:-1970-01-01}" +%F)" = "$(date -u +%F)" ] || skip "PID dnešní řád ještě nevydal ($pid)"
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         if: steps.gate.outputs.run == 'true'
@@ -98,12 +110,7 @@ jobs:
               echo "::error::Sestavení $region selhalo, ve vydání zůstávají předchozí data"; failed=1
             fi
           done
-          gh release upload data out/manifest.json --clobber
           if [ -f data/cache/cz-jmk.zip ]; then cp data/cache/cz-jmk.zip out/src-cz-jmk.zip; gh release upload data out/src-cz-jmk.zip --clobber; fi
-          # staré archivy pryč (v manifestu už nejsou)
-          for a in $(gh release view data --json assets -q '.assets[].name'); do
-            [ "$a" = manifest.json ] || [ "$a" = src-cz-jmk.zip ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
-          done
           exit $failed
 
       # Hledání spojení: hotová síť a předpočítané přestupy pro server (server je jen stáhne; sám by je stavěl hodiny a gigabajty).
@@ -136,16 +143,25 @@ jobs:
               gh release upload data "out/$file" --clobber
               node -e 'const fs=require("fs");const [n,file,sha256]=process.argv.slice(1);const m=JSON.parse(fs.readFileSync("out/manifest.json"));const s=JSON.parse(fs.readFileSync("data/search/"+n+"/search.json"));(m.search??={})[n]={file,sha256,base:s.base,built:s.built};fs.writeFileSync("out/manifest.json",JSON.stringify(m))' "$net" "$file" "$sha"
               ls -lh "out/$file"
-              gh release upload data out/manifest.json --clobber
             else
               echo "::error::Sestavení hledání $net selhalo, ve vydání zůstávají předchozí soubory"; failed=1
             fi
             rm -rf "data/search/$net"
           done
+          exit $failed
+
+      # Manifest (podle něj server stahuje) až po všech částech, i když některá selhala – ta v něm zůstává předchozí. Staré archivy se mažou
+      # až po něm, dřív by na ně ještě ukazoval.
+      - name: Vydat
+        if: always() && steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s out/manifest.json ] && grep -q '"file"' out/manifest.json || { echo "::error::Manifest nevznikl, zůstávají předchozí data"; exit 1; }
+          gh release upload data out/manifest.json --clobber
           for a in $(gh release view data --json assets -q '.assets[].name'); do
             [ "$a" = manifest.json ] || [ "$a" = src-cz-jmk.zip ] || grep -q "\"$a\"" out/manifest.json || gh release delete-asset data "$a" -y
           done
-          exit $failed
 
       # commit s datem drží plánovaný workflow aktivní (veřejné repo ho po 60 dnech bez aktivity vypne)
       - name: Záznam data

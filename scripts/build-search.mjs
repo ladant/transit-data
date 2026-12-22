@@ -87,6 +87,10 @@ async function main() {
   // starší sestavení pryč; search.json se píše jako poslední, ať server nikdy nevidí napůl hotová data
   for (const f of readdirSync(out)) if (/^(net|tb)-/.test(f) && !f.includes(manifest.name.slice(4))) rmSync(join(out, f));
   writeFileSync(join(out, 'search.json'), JSON.stringify({ ...manifest, zips: zips.length, missing }));
+  // stlačený balík pro telefon; bez něj by ho server stlačil sám, takže chyba nevadí
+  rmSync(join(out, 'balik'), { recursive: true, force: true });
+  const tp = Date.now();
+  await createSearch({ prebuilt: out, appStops: [], tz: NETS[net].tz }).packFiles(join(out, 'balik')).then((n) => console.log(`balík pro telefon: ${n} částí, ${Math.round((Date.now() - tp) / 1000)} s`), (e) => console.log(`::warning::Balík ${net} pro telefon: ${e.message}`));
   console.log(`hledání ${net}: ${manifest.name}, dny ${days.join(',')}, ${zips.length} zdrojů, ${Math.round((Date.now() - t0) / 1000)} s, špička paměti ${Math.round(process.resourceUsage().maxRSS / 1024)} MB -> ${out}`);
 }
 

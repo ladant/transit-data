@@ -41,7 +41,12 @@ const METHODS = new Set(['search', 'alternatives', 'until', 'hint', 'pack', 'del
 parentPort.on('message', async (m) => {
   if (m.type === 'answer') { asked.get(m.id)?.(m.out); asked.delete(m.id); return; }
   if (m.type === 'cancel') { running.get(m.id)?.abort(); return; }
-  if (m.type === 'warm') { try { await search.warm(); } catch (e) { log(`hledání: ${e.message}`); } parentPort.postMessage({ type: 'ready' }); return; }
+  if (m.type === 'warm') {
+    try { await search.warm(); } catch (e) { log(`hledání: ${e.message}`); } parentPort.postMessage({ type: 'ready' });
+    const free = async () => { while (running.size) await new Promise((ok) => setTimeout(ok, 100)); };
+    try { const t = Date.now(); await search.heat(free); log(`hledání: zahřáté za ${Date.now() - t} ms`); } catch (e) { log(`hledání: zahřátí: ${e.message}`); }
+    return;
+  }
   if (!METHODS.has(m.type)) return;
   const ctl = new AbortController();
   running.set(m.id, ctl);

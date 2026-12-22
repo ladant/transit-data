@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { buildFromGtfs, RULES_FILE, BLOCKED_FILE } from './gtfs.js';
 import { loadWalk } from './walk.js';
 import { exitHint } from './exit-hint.js';
-import { createQuery, DAYS, railStations, stationOf } from './query.js';
+import { createQuery, parseQuery, DAYS, railStations, stationOf } from './query.js';
 import { spawn } from 'node:child_process';
 import { setPriority } from 'node:os';
 import { deserializeTransfers, makeTripBased } from './tb.js';
@@ -27,6 +27,8 @@ import { pickSource } from '../timetable/source.js';
 const LIVE_MS = 60_000; // zpoždění se stahují, jen když se hledá, a nanejvýš jednou za minutu
 const STALE_MS = 5 * 60_000; // takhle stará se ještě použijí hned a nová se dotáhnou na pozadí
 const PACK_LATER_MS = 60_000;
+const HEAT = 10; // hledání na síť po startu, viz heat
+const breath = () => new Promise((ok) => setImmediate(ok));
 const LIVE_WAIT_MS = 700; // na živá data se nečeká déle; pomalý zdroj se použije až při dalším dotazu
 
 const PLATFORM_AHEAD_MS = 40 * 60_000; // PID dává nástupiště vlaku asi půl hodiny předem, dřív se neptat
@@ -238,14 +240,15 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   function parts(b, long, fmt = 2) {
     const vk = `${long}/${fmt}`;
     if (raws.get(vk)?.base !== b.base) {
-      const src = long ? b.net : withoutFar(b.net);
-      const net = fmt === 2 ? symFootpaths(src) : slimFootpaths(src);
+      let slim;
+      const net = () => (slim ??= (fmt === 2 ? symFootpaths : slimFootpaths)(long ? b.net : withoutFar(b.net)));
       const keys2 = (name, keys) => (fmt === 2 && name === 'presuny' ? [...keys, 'fpxS', 'fpxT', 'fpxSec', 'fpxG'] : keys);
+      // každá část se připraví, až když je potřeba: najednou by na serveru zastavily hledání na vteřiny
       const list = [
-        ...Object.entries(GROUPS).map(([name, keys]) => [name, serialize(net, keys2(name, keys), fmt === 2 ? ENC2[name] : null)]),
-        ['zastavky', Buffer.from(JSON.stringify(b.stops))],
-        ['cisla', Buffer.from(JSON.stringify(b.net.tripIds))],
-      ].map(([name, data]) => ({ name, data, hash: createHash('sha1').update(data).digest('hex').slice(0, 16) }));
+        ...Object.entries(GROUPS).map(([name, keys]) => [name, () => serialize(net(), keys2(name, keys), fmt === 2 ? ENC2[name] : null)]),
+        ['zastavky', () => Buffer.from(JSON.stringify(b.stops))],
+        ['cisla', () => Buffer.from(JSON.stringify(b.net.tripIds))],
+      ].map(([name, make]) => { let data, hash; return { name, get data() { return (data ??= make()); }, get hash() { return (hash ??= createHash('sha1').update(this.data).digest('hex').slice(0, 16)); } }; });
       raws.set(vk, { base: b.base, parts: list });
       if (fmt === 2) saveHistory(vk, list).then(() => precompute(vk, list)).catch((e) => log(`hledání: rozdíly balíku: ${e.message}`)); // starý formát se na disk neukládá
     }
@@ -263,7 +266,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       squeezed.set(key, (async () => {
         const file = histDir ? histFile(p.name, p.hash) : null;
         if (file && existsSync(file)) return readFile(file);
-        const z = await squeeze.br(p.data);
+        const ready = prebuilt ? join(prebuilt, 'balik', `${p.name}-${p.hash}.br`) : null; // stlačené už při sestavení v GitHub Actions (packFiles)
+        const z = ready && existsSync(ready) ? await readFile(ready) : await squeeze.br(p.data);
         if (file) try { mkdirSync(histDir, { recursive: true }); await writeFile(`${file}.tmp`, z); await rename(`${file}.tmp`, file); } catch (e) { log(`hledání: uložení stlačené části: ${e.message}`); } // bez disku se jen stlačí znovu po restartu
         return z;
       })().catch((e) => { squeezed.delete(key); throw e; }));
@@ -272,7 +276,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   }
   async function saveHistory(long, list) {
     if (!histDir) return;
-    for (const p of list) await brOf(p);
+    for (const p of list) { await breath(); await brOf(p); }
     const names = await readdir(histDir);
     for (const n of names.filter((x) => /^[SL]-/.test(x))) await unlink(join(histDir, n)).catch(() => {}); // starší pojmenování souborů
     for (const p of list) { // nejnovější HIST_KEEP verzí od každé části, starší pryč
@@ -281,6 +285,9 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       for (const old of mine.sort((x, y) => y.t - x.t).slice(HIST_KEEP)) await unlink(join(histDir, old.n)).catch(() => {});
     }
   }
+  // Spočítané rozdíly leží na disku: po restartu bez nových dat se nic nepočítá (dřív po každém startu minuty práce souběžně s hledáním). Prázdný soubor = nevyplatí se.
+  const deltaFile = (name, from, to) => join(histDir, `rozdil-${name}-${from}-${to}.br`);
+  async function keepDelta(file, z) { try { await writeFile(`${file}.tmp`, z); await rename(`${file}.tmp`, file); } catch (e) { log(`hledání: uložení rozdílu: ${e.message}`); } }
   const deltas = new Map(); // `dlouhé|část|z>na` -> příslib rozdílu | null (nevyplatí se nebo stará verze chybí)
   const packedDeltas = new WeakMap(); // rozdíl -> { br, gzip }: přísliby stlačených dat (dřív se při každém dotazu telefonu stlačoval znovu, i jen kvůli velikosti)
   function squeezeDelta(raw, encoding) {
@@ -293,14 +300,24 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     if (!deltas.has(key)) {
       if (deltas.size > 200) deltas.delete(deltas.keys().next().value);
       deltas.set(key, (async () => {
-        const file = histFile(name, from);
+        const file = histFile(name, from), kept = deltaFile(name, from, cur.hash);
+        if (existsSync(kept)) {
+          const z = await readFile(kept);
+          if (!z.length) return null;
+          const raw = await promisify(brotliDecompress)(z);
+          packedDeltas.set(raw, { br: Promise.resolve(z) });
+          return raw;
+        }
         if (!existsSync(file)) return null;
         const old = await promisify(brotliDecompress)(await readFile(file));
         const out = await new Promise((ok, no) => {
           const w = new Worker(new URL('./delta-worker.js', import.meta.url), { workerData: { old, next: cur.data } });
           w.once('message', ok); w.once('error', no);
         });
-        return out.length < cur.data.length * 0.6 ? Buffer.from(out.buffer, out.byteOffset, out.length) : null; // jinak se pošle celá část
+        if (out.length >= cur.data.length * 0.6) { await keepDelta(kept, Buffer.alloc(0)); return null; } // pošle se celá část
+        const raw = Buffer.from(out.buffer, out.byteOffset, out.length);
+        await keepDelta(kept, await squeezeDelta(raw, 'br'));
+        return raw;
       })().catch((e) => { deltas.delete(key); log(`hledání: rozdíl ${name}: ${e.message}`); return null; }));
     }
     return deltas.get(key);
@@ -312,9 +329,15 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       const prefix = `${p.name}-`;
       for (const n of await readdir(histDir)) {
         if (!n.startsWith(prefix) || !/^[0-9a-f]{16}\.br$/.test(n.slice(prefix.length))) continue;
-        const raw = await deltaRaw(long, p.name, n.slice(prefix.length, -3), p);
-        if (raw) await squeezeDelta(raw, 'br');
+        const from = n.slice(prefix.length, -3);
+        if (!existsSync(deltaFile(p.name, from, p.hash))) await deltaRaw(long, p.name, from, p);
       }
+    }
+    // rozdíly k verzím, které už neplatí (dva dny rezerva: delší varianta balíku má vlastní otisky)
+    const valid = new Set(list.map((p) => p.hash));
+    for (const n of await readdir(histDir)) {
+      const to = /^rozdil-.*-([0-9a-f]{16})\.br$/.exec(n)?.[1], file = join(histDir, n);
+      if (to && !valid.has(to) && Date.now() - (await stat(file)).mtimeMs > 2 * 86_400_000) await unlink(file).catch(() => {});
     }
   }
   // long = i s delšími přesuny pěšky; encoding = 'br' (menší) nebo 'gzip'; want = jméno části
@@ -338,7 +361,9 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       }
       return { encoding, data: await zipped(p) };
     }
-    const sizes = await Promise.all(list.map(async (p) => (await zipped(p)).length));
+    const sizes = [];
+    for (const p of list) { p.hash; await breath(); } // připravit po částech, ať se mezi ně vejde hledání
+    for (const z of list.map(zipped)) sizes.push((await z).length);
     // velikost rozdílu proti verzi, kterou telefon má (jen když už je spočítaný; jinak telefon počítá s celou částí)
     const diff = await Promise.all(list.map(async (p) => {
       const from = extra.have?.[p.name];
@@ -370,7 +395,29 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     nodesById();
     refreshLive(b).catch((e) => log(`hledání: živá data: ${e.message}`));
     // balík pro telefon (formát 2) se stlačí předem na pozadí minutu po startu (hned by zdržel první hledání), tj. po nočním přísunu nových dat, ať ho první telefon nečeká (a nic neblokuje); starý formát 1 se stlačí až na požádání
-    setTimeout(() => { for (const enc of ['br', 'gzip']) pack(false, enc, null, { fmt: 2 }).catch((e) => log(`hledání: balík pro telefon: ${e.message}`)); }, PACK_LATER_MS).unref?.();
+    // gzip ne: prohlížeče berou br, výjimka si počká
+    setTimeout(() => { pack(false, 'br', null, { fmt: 2 }).catch((e) => log(`hledání: balík pro telefon: ${e.message}`)); }, PACK_LATER_MS).unref?.();
+  }
+
+  // Pár skutečných hledání hned po startu. První hledání v novém procesu jsou 3–10× pomalejší (Node teprve překládá kód a načítá zpoždění),
+  // tak ať je neodnese člověk. free() počká, dokud se počítá něco skutečného. Za tři hodiny: vlaky tak brzy nemají živá nástupiště, nic se nestahuje navíc.
+  async function heat(free = async () => {}) {
+    const big = nodesById().filter((n) => n.s.length > 1).sort((a, b) => b.s.length - a.s.length).slice(0, HEAT * 2);
+    const [date, clock] = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, dateStyle: 'short', timeStyle: 'short' }).format(now() + 3 * 3_600_000).split(' ');
+    for (let i = 0; i < HEAT && big.length > 1; i++) {
+      await free();
+      const to = big[big.length - 1 - i];
+      const q = to !== big[i] && parseQuery(new URLSearchParams({ from: big[i].id, to: to.id, date: date.replaceAll('-', ''), time: clock, ...(i % 4 === 3 ? { arrive: '1' } : {}) }));
+      if (q) await search(q, { order: 3 });
+    }
+  }
+
+  // Stlačené části balíku pro telefon rovnou ze sestavení (scripts/build-search.mjs): na serveru to s jedním jádrem trvalo minuty po každých nových datech
+  async function packFiles(dir) {
+    mkdirSync(dir, { recursive: true });
+    const list = parts(load(), false).map((p) => ({ name: p.name, hash: p.hash, data: p.data }));
+    await Promise.all(list.map(async (p) => writeFile(join(dir, `${p.name}-${p.hash}.br`), await brotliHere(p.data))));
+    return list.length;
   }
 
   // Kudy při přestupu mezi dvěma zastávkami (sledované cesty); undefined = zastávky z jiné sítě
@@ -392,7 +439,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return { name, base, days, tz, built: new Date(now()).toISOString() };
   }
 
-  return { search, alternatives, until: query.until, hint, warm, knows, pack, delays, prepareFiles };
+  return { search, alternatives, until: query.until, hint, warm, heat, knows, pack, delays, prepareFiles, packFiles };
 }
 
 // jeden předpočet najednou i přes víc sítí (Belgie, Česko)
@@ -417,5 +464,6 @@ export function combineSearch(list) {
   const hint = (from, to) => { for (const s of list) { const h = s.hint(from, to); if (h !== undefined) return h; } return undefined; };
   return { search: (q, how) => pick(q).search(q, how), alternatives: (q, how) => pick(q).alternatives(q, how), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, delays: (region) => net(region)?.delays(), 
     // po jedné síti s mezerou: kdo mezitím hledá v té hotové, nečeká na ostatní
-    warm: async () => { for (const s of list) { s.warm(); await new Promise((ok) => setImmediate(ok)); } } };
+    warm: async () => { for (const s of list) { s.warm(); await breath(); } },
+    heat: async (free) => { for (const s of list) await s.heat?.(free); } };
 }

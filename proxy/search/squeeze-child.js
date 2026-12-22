@@ -2,7 +2,7 @@
 // přes minutu a v pomocných vláknech serveru by se o procesor dělil rovným dílem s tabulemi (22. 12.: tabule po startu čekala 34 s).
 import { setPriority } from 'node:os';
 import { brotliCompressSync, constants } from 'node:zlib';
-try { setPriority(10); } catch { /* poběží s běžnou prioritou */ }
+try { setPriority(19); } catch { /* poběží s běžnou prioritou */ }
 const chunks = [];
 for await (const c of process.stdin) chunks.push(c);
 const raw = Buffer.concat(chunks);
