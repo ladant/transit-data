@@ -268,7 +268,7 @@ function rowsOf(node, departures, favs) {
       stop, key: stopKey(stop), line: d.line, type: d.type, headsign: d.headsign, name: d.name ?? null, night: Boolean(d.night),
       platform: platOf(d) ?? stop.p ?? null, platformLive: Boolean(d.platformLive), ...(d.platformOk ? { platformOk: true } : {}), favLine, favStop, fav: favLine || favStop,
       t: depTime(d), realtime: Boolean(d.realtime), delay: d.delay ?? null, canceled: Boolean(d.canceled),
-      trip: d.trip ?? null, scheduled: d.scheduled, stopId: d.stop, partial: Boolean(d.partial), ends: d.ends ?? null, detour: Boolean(d.detour), diverted: Boolean(d.diverted), theory: Boolean(d.theory), color: d.color ?? null, via: d.via ?? null, viaDetour: d.viaDetour ?? null, textColor: d.textColor ?? null, nextStop: d.nextStop ?? null, wc: d.wc ?? 0,
+      trip: d.trip ?? null, scheduled: d.scheduled, stopId: d.stop, partial: Boolean(d.partial), ends: d.ends ?? null, detour: Boolean(d.detour), diverted: Boolean(d.diverted), theory: Boolean(d.theory), color: d.color ?? null, via: d.via ?? null, viaDetour: d.viaDetour ?? null, textColor: d.textColor ?? null, nextStop: d.nextStop ?? null,
     });
   }
   return out.sort((a, b) => a.t - b.t);

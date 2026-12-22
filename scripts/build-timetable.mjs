@@ -4,7 +4,7 @@
 //   meta.json          { v, region, tz, built, base: "YYYYMMDD", days, services: [[id, "0110…"]], routes: [[linka, druh, noční, barva, barva textu, ID linky v dopravci]] }
 //                      services: bit pro každý den od `base` (včetně včerejška kvůli spojům po půlnoci)
 //   stops.json         { idSloupku: [název, nástupiště, uzel, lat, lon] }
-//   nodes/<uzel>.json  { stops: [id…], trips: [[idSpoje, linka(i), cíl, služba(i), název, odklon?, nízkopodlažní?]], rows: [[spoj(i), sloupek(i), odjezd(s), pořadí, cíl?]] }
+//   nodes/<uzel>.json  { stops: [id…], trips: [[idSpoje, linka(i), cíl, služba(i), název]], rows: [[spoj(i), sloupek(i), odjezd(s), pořadí, cíl?]] }
 //                      rows = jen odjezdy (bez konečné a bez míst, kde se nenastupuje), seřazené podle času
 //   trips/<kbelík>.json { idSpoje: [linka(i), cíl, název, služba(i), [[sloupek, pořadí, příjezd, odjezd]…], tvar?] }
 //                      osa spoje; bez technických bodů (bez nástupu i výstupu); tvar = ID trasy v shapes/
@@ -448,15 +448,8 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   for (const n of nodes.values()) n.rows.sort((a, b) => a[2] - b[2]);
   if (detours) console.log(`${region}: odklony ${markDetours(tripsOut, nodes, stops, { routes, types: detours })} spojů`);
   const { operators, routeOp, routeWc, trips: extrasOut } = extras.finish({ tripsOut, services, stops, links });
-  // tabule: nízkopodlažnost spoje přímo v uzlu, jen když se liší od většiny linky (jinak by server kvůli tabuli držel v paměti všechny extras)
-  if (routeWc) for (const n of nodes.values()) for (const trip of n.trips) {
-    const a = extrasOut[bucketOf(trip[0])]?.[trip[0]]?.a;
-    if (a === undefined) continue;
-    while (trip.length < 6) trip.push(null);
-    trip[6] = a;
-  }
   return {
-    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}), ...(routeWc ? { routeWc, nodeWc: true } : {}) },
+    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}), ...(routeWc ? { routeWc } : {}) },
     extras: extrasOut,
     stops,
     nodes: new Map([...nodes].map(([id, n]) => [id, { stops: n.stops, trips: n.trips, rows: n.rows }])),

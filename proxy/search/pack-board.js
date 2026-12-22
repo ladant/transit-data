@@ -37,7 +37,7 @@ export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') 
           if (ms < from || ms > to) continue;
           const { platform } = platformInfo(b.stops[s].id, b.platformNo.get(b.stops[s].id) ?? null, b.rail?.get(stationOf(b.stops[s].id)));
           out.push({ stop: b.stops[s].id, ...lineFields(lineOf(net, p)), trip: net.tripIds[g], headsign: b.stops[last].name, name: null,
-            scheduled: iso(ms), predicted: null, delay: null, realtime: false, canceled: false, night: false, platform, ...wcOf(net, g) });
+            scheduled: iso(ms), predicted: null, delay: null, realtime: false, canceled: false, night: false, platform });
         }
       }
     }
