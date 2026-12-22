@@ -71,6 +71,8 @@ function plannerOf(b, q) {
 }
 
 export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, now = Date.now, liveAt = () => 0 }) {
+  let bare = false; // síť bez údajů o bezbariérovosti (starší data): neznámé se bere jako vyhovující, jen se označí; telefon se podle noWc radši zeptá serveru
+  const note = (run) => async (q, how) => { const out = await run(q, how); return q.wc && bare && !out.error ? { ...out, noWc: 1 } : out; };
   // ID uzlu z aplikace -> indexy zastávek balíku
   function platforms(b, nodeId) {
     const found = new Set();
@@ -83,7 +85,7 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
   // how = { order, signal }: přednost a zrušení pro pořadník výpočtů (turns.js na serveru)
   async function prepare(q, how) {
     const b = await ready(how);
-    if (q.wc && !b.net.tripWc) return { error: 'no_wc' }; // síť bez údajů (starší balík v telefonu): radši nic než spoj se schody
+    bare = !b.net?.tripWc;
     const from = platforms(b, q.from), to = platforms(b, q.to), via = q.via ? platforms(b, q.via) : null;
     if (!from.size || !to.size || (via && !via.size)) return { error: 'unknown_stop' };
     const day = Math.round((Date.UTC(+q.date.slice(0, 4), +q.date.slice(4, 6) - 1, +q.date.slice(6, 8)) - Date.UTC(+b.base.slice(0, 4), +b.base.slice(4, 6) - 1, +b.base.slice(6, 8))) / 86_400_000);
@@ -102,7 +104,7 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
       : { type: 'ride', trip: net.tripIds[l.tripIndex], line: l.line?.name ?? '?', scope: l.line?.scope, kind: l.line?.kind ?? 'train', ...(l.line?.carrier ? { carrier: l.line.carrier, route: l.line.route } : {}), ...(l.line?.color ? { color: l.line.color, textColor: l.line.textColor } : {}), head: b.stops[net.patStops[net.patStart[l.pattern + 1] - 1]].name,
         from: place(l.from), to: place(l.to), dep: ms(l.dep), arr: ms(l.arr), depDelay: l.depDelay, arrDelay: l.arrDelay, live: live(l.tripIndex, ms(l.dep)),
         ref: `r~${net.tripIds[l.tripIndex]}~${b.stops[l.from].id}~${b.stops[l.to].id}~${ms(l.dep)}` });
-    // co o bezbariérovosti jízdy zdroj neříká nebo popírá: { veh: 0 = neuvedeno, from/to: 2 = zastávka bez úpravy }
+    // co zdroj říká o bezbariérovosti jízdy: { veh, from, to }, 1 ano, 2 ne (jen zastávka), 0 neuvedeno
     const access = (l) => { const net = b.planner.net, o = { veh: tripAccess(net, l.tripIndex), from: stopAccess(net, l.from), to: stopAccess(net, l.to) }; return o; };
     // u druhé a další jízdy, kudy se k ní jde
     const conn = (c) => {
@@ -202,5 +204,5 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     return { options };
   }
 
-  return { search, alternatives, until };
+  return { search: note(search), alternatives: note(alternatives), until };
 }

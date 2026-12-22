@@ -5,7 +5,7 @@
 // TripUpdate{1 trip, 2 stop_time_update*, 4 timestamp, 5 delay}; TripDescriptor{1 trip_id, 2 start_time,
 // 3 start_date, 4 schedule_relationship}; StopTimeUpdate{1 stop_sequence, 2 arrival, 3 departure, 4 stop_id,
 // 5 schedule_relationship}; StopTimeEvent{1 delay, 2 time}; VehiclePosition{1 trip, 2 position, 3 current_stop_sequence,
-// 4 current_status, 5 timestamp, 7 stop_id}; Position{1 latitude, 2 longitude}; FeedHeader{3 timestamp}.
+// 4 current_status, 5 timestamp, 7 stop_id, 8 vehicle}; VehicleDescriptor{4 wheelchair_accessible, 1003 rozšíření PID: text JSON s klimatizací}; Position{1 latitude, 2 longitude}; FeedHeader{3 timestamp}.
 
 const td = new TextDecoder();
 
@@ -133,6 +133,19 @@ function position(r) {
   return p;
 }
 
+// Vůz, který opravdu jede: nízkopodlažní (GTFS-RT 2 ano, 3 ne -> 1 / 2 jako v řádu) a klimatizace (jen PID, v rozšíření jako JSON)
+function vehicleDescriptor(r) {
+  const v = {};
+  while (r.more()) {
+    const [f, w] = r.tag();
+    if (f === 4 && w === 0) { const x = r.varint(); if (x === 2 || x === 3) v.wc = x - 1; }
+    else if (f === 1003 && w === 2) {
+      r.sub((e) => { while (e.more()) { const [g, x] = e.tag(); if (g === 2 && x === 2) { const m = /"airConditioned":(true|false)/.exec(e.str()); if (m) v.ac = m[1] === 'true'; } else e.skip(x); } });
+    } else r.skip(w);
+  }
+  return v;
+}
+
 function vehiclePosition(r) {
   const v = { trip: null, seq: null, status: 2, timestamp: null, stopId: null, lat: null, lon: null };
   while (r.more()) {
@@ -143,6 +156,7 @@ function vehiclePosition(r) {
     else if (f === 4 && w === 0) v.status = r.varint(); // 0 INCOMING_AT, 1 STOPPED_AT, 2 IN_TRANSIT_TO
     else if (f === 5 && w === 0) v.timestamp = r.varint();
     else if (f === 7 && w === 2) v.stopId = r.str();
+    else if (f === 8 && w === 2) Object.assign(v, r.sub(vehicleDescriptor));
     else r.skip(w);
   }
   return v;

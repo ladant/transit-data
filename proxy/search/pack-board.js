@@ -2,6 +2,7 @@
 // Proč z balíku: telefon ho už má, nic dalšího se nestahuje. Bez živých dat, bez tvaru trasy; cíl = poslední zastávka.
 import { dayStart } from './live.js';
 import { platformInfo, stationOf } from './query.js';
+import { tripAccess } from './net.js';
 
 const HOUR = 3_600_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -13,6 +14,8 @@ function dayOf(b, ms, tz) {
 }
 const lineOf = (net, p) => net.lines?.[net.patTag[p]] ?? {};
 const lineFields = (l) => ({ line: l.name ?? '?', type: l.kind ?? 'train', ...(l.color ? { color: l.color, ...(l.textColor ? { textColor: l.textColor } : {}) } : {}) });
+
+const wcOf = (net, g) => { const wc = tripAccess(net, g); return wc ? { wc } : {}; };
 
 // odjezdy ze sloupků `ids` od `from` (ms) během `hours` hodin
 export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') {
@@ -34,7 +37,7 @@ export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') 
           if (ms < from || ms > to) continue;
           const { platform } = platformInfo(b.stops[s].id, b.platformNo.get(b.stops[s].id) ?? null, b.rail?.get(stationOf(b.stops[s].id)));
           out.push({ stop: b.stops[s].id, ...lineFields(lineOf(net, p)), trip: net.tripIds[g], headsign: b.stops[last].name, name: null,
-            scheduled: iso(ms), predicted: null, delay: null, realtime: false, canceled: false, night: false, platform });
+            scheduled: iso(ms), predicted: null, delay: null, realtime: false, canceled: false, night: false, platform, ...wcOf(net, g) });
         }
       }
     }
@@ -55,5 +58,5 @@ export function packTrip(b, id) {
     return { id: s.id, name: s.name, ...platformInfo(s.id, b.platformNo.get(s.id) ?? null, b.rail?.get(stationOf(s.id))), seq: net.patSeq[ps + i], arr: net.time(p, local, i, 0), dep: net.time(p, local, i, 1), lat: s.lat ?? null, lon: s.lon ?? null };
   });
   const { line, type } = lineFields(lineOf(net, p));
-  return { trip: id, line, type, headsign: stops.at(-1).name, name: null, shape: false, canceled: false, stops, vehicle: null, fromPack: true };
+  return { trip: id, line, type, ...wcOf(net, g), headsign: stops.at(-1).name, name: null, shape: false, canceled: false, stops, vehicle: null, fromPack: true };
 }
