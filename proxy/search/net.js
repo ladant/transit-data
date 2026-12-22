@@ -27,26 +27,29 @@ export function makeBuilder(inp) {
   const profData = [];
   let nTripsIn = 0;
   const flagsDefault = (n) => new Array(n).fill(3);
-  function addTrip(id, svc, st, arr, dep, flags = null, seq = null, tag = 0) {
+  let anyWc = false;
+  // wc = nízkopodlažní vůz: 1 ano, 2 ne, 0 zdroj neříká (GTFS wheelchair_accessible)
+  function addTrip(id, svc, st, arr, dep, flags = null, seq = null, tag = 0, wc = 0) {
     const n = st.length;
     if (n < 2) return;
     const key = st.join(',') + (flags ? `|${flags.join('')}` : '') + (seq ? `#${seq.join(',')}` : '') + `~${tag}`; // vzor = vždy jedna linka
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { tag, stops: st.slice(), seq: seq ? seq.slice() : st.map((_, i) => i), flags: flags ? flags.slice() : flagsDefault(n), dep0: [], prof: [], svc: [], ids: [] }));
+    if (!g) groups.set(key, (g = { tag, stops: st.slice(), seq: seq ? seq.slice() : st.map((_, i) => i), flags: flags ? flags.slice() : flagsDefault(n), dep0: [], prof: [], svc: [], wc: [], ids: [] }));
     const d0 = dep[0];
     const prof = new Array(2 * n);
     for (let i = 0; i < n; i++) { prof[2 * i] = arr[i] - d0; prof[2 * i + 1] = dep[i] - d0; }
     const pk = prof.join(',');
     let po = profMap.get(pk);
     if (po === undefined) { po = profData.length; for (const v of prof) profData.push(v); profMap.set(pk, po); }
-    g.dep0.push(d0); g.prof.push(po); g.svc.push(svc);
+    g.dep0.push(d0); g.prof.push(po); g.svc.push(svc); g.wc.push(wc);
+    if (wc) anyWc = true;
     if (keepIds) g.ids.push(id);
     nTripsIn++;
   }
 
   function finish(extra = {}) {
     const nStops = nodes.length;
-    const { transfers = [], far = [], change = null, defaultTransfer = 120, maxNodeSize = 40, maxWalk = 900, hop = 0, coords = null } = { ...inp, ...extra };
+    const { transfers = [], far = [], change = null, defaultTransfer = 120, maxNodeSize = 40, maxWalk = 900, hop = 0, coords = null, stopWc = null } = { ...inp, ...extra };
     // spoje ve vzoru podle odjezdu; pruhy bez předjíždění (první vhodný pruh)
     const patterns = [];
     for (const g of groups.values()) {
@@ -77,6 +80,7 @@ export function makeBuilder(inp) {
     const tripDep0 = new Int32Array(nTr), tripProf = new Int32Array(nTr);
     const tripSvc = services.length < 65536 ? new Uint16Array(nTr) : new Uint32Array(nTr);
     const tripIds = keepIds ? new Array(nTr) : null;
+    const tripWc = anyWc ? new Uint8Array(Math.ceil(nTr / 4)) : null; // 2 bity na spoj
     let ps = 0, tg = 0;
     patterns.forEach(({ g, lane }, pi) => {
       const n = g.stops.length;
@@ -86,6 +90,7 @@ export function makeBuilder(inp) {
       for (const k of lane) {
         tripDep0[tg] = g.dep0[k]; tripProf[tg] = g.prof[k]; tripSvc[tg] = g.svc[k];
         if (keepIds) tripIds[tg] = g.ids[k];
+        if (tripWc) tripWc[tg >> 2] |= g.wc[k] << ((tg & 3) * 2);
         const e = g.dep0[k] + Math.max(profData[g.prof[k] + 2 * (n - 1)], profData[g.prof[k] + 2 * (n - 1) + 1]);
         if (e > mx) mx = e;
         tg++;
@@ -132,6 +137,7 @@ export function makeBuilder(inp) {
       stopChange: change ? Uint16Array.from(change) : new Uint16Array(nStops), lines: inp.lines ?? [], stopNode, patTag, days, nStops, patStart, patStops, patFlags, patSeq, patTripStart, patMax, tripDep0, tripProf, tripSvc,
       prof: Int32Array.from(profData), svcMask: Uint32Array.from(services), fpStart, fpNear, fpTo, fpSec,
       ...(coords ? { lat: Float32Array.from(coords.lat), lon: Float32Array.from(coords.lon) } : {}),
+      ...(tripWc ? { tripWc } : {}), ...(stopWc ? { stopWc: Uint8Array.from(stopWc) } : {}),
     }, tripIds);
   }
   return { addTrip, finish, get trips() { return nTripsIn; } };
@@ -139,7 +145,7 @@ export function makeBuilder(inp) {
 
 export function buildNet(inp) {
   const b = makeBuilder({ nodes: inp.stops.map((s) => s.node), days: inp.days, services: inp.services, lines: inp.lines, keepIds: true });
-  for (const t of inp.trips) b.addTrip(t.id, t.svc, t.stops, t.arr, t.dep, t.flags ?? null, t.seq ?? null, t.tag ?? 0);
+  for (const t of inp.trips) b.addTrip(t.id, t.svc, t.stops, t.arr, t.dep, t.flags ?? null, t.seq ?? null, t.tag ?? 0, t.wc ?? 0);
   return b.finish(inp);
 }
 
@@ -155,7 +161,7 @@ export function transferNeed({ stopNode, stopChange }, a, b, walk, minChange = 0
   return Math.max(a === b ? walk : walk + WALK_SPARE, stopNode && stopNode[a] !== stopNode[b] ? Math.min(c, walk + OUTSIDE_BUFFER) : c);
 }
 
-export const SAVED = ['patStart', 'patStops', 'patFlags', 'patSeq', 'patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'svcMask', 'fpStart', 'fpNear', 'fpTo', 'fpSec', 'lat', 'lon', 'patTag', 'stopNode', 'stopChange'];
+export const SAVED = ['patStart', 'patStops', 'patFlags', 'patSeq', 'patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'svcMask', 'fpStart', 'fpNear', 'fpTo', 'fpSec', 'lat', 'lon', 'patTag', 'stopNode', 'stopChange', 'tripWc', 'stopWc'];
 export function fromArrays(a, tripIds = null) {
   const { days, nStops, patStart, patStops, patFlags, patTripStart, patMax, tripDep0, tripProf, tripSvc, prof, svcMask } = a;
   const nPat = patStart.length - 1;
@@ -189,7 +195,7 @@ export function fromArrays(a, tripIds = null) {
     dayStart[di] = st; dayList[di] = list;
   }
   // nejdřívější spoj ve vzoru z pozice i s odjezdem >= tau (den okna d); zkouší spoje dne d−1 (po půlnoci), d a d+1
-  const R = { local: -1, shift: 0, dep: INF };
+  const R = { local: -1, shift: 0, dep: INF, idx: -1 }; // idx = pořadí spoje v seznamu dne (pro sooner)
   function board(p, i, tau, d) {
     R.local = -1; R.dep = INF;
     const g0 = patTripStart[p], o = 2 * i + 1;
@@ -207,10 +213,18 @@ export function fromArrays(a, tripIds = null) {
       if (lo < e) {
         const g = g0 + list[lo];
         const dep = tripDep0[g] + prof[tripProf[g] + o] + DAY * j;
-        if (dep < R.dep) { R.dep = dep; R.local = list[lo]; R.shift = j; }
+        if (dep < R.dep) { R.dep = dep; R.local = list[lo]; R.shift = j; R.idx = lo; }
       }
     }
     return R;
+  }
+  // Může od času tau odsud jet něco dřív než spoj, ve kterém už sedím (idx, dnešní, odjezd dep)? false = určitě ne: předchozí spoj
+  // vzoru už odjel. Ušetří většinu půlení v board (hledání se na každé zlepšené zastávce ptalo znovu).
+  function sooner(p, i, tau, d, idx, shift, dep) {
+    if (shift !== 0 || dep >= DAY || patMax[p] >= DAY) return true; // noční spoje: ptát se pořádně
+    if (idx <= dayStart[d][p]) return false;
+    const g = patTripStart[p] + dayList[d][idx - 1];
+    return tripDep0[g] + prof[tripProf[g] + 2 * i + 1] >= tau;
   }
   // spoje jedoucí ten den: [začátky po vzorech, čísla spojů ve vzoru] (pro výčet odjezdů v okně bez procházení všech)
   const day = (di) => { if (dayStart[di] === null) dayView(di); return [dayStart[di], dayList[di]]; };
@@ -224,7 +238,7 @@ export function fromArrays(a, tripIds = null) {
   };
   let bytes = 0;
   for (const k of SAVED) if (a[k]) bytes += a[k].byteLength;
-  return { ...a, nPat, nTrips: tripDep0.length, tripIds, stopPatStart, stopPatP, stopPatI, board, day, running, bytes,
+  return { ...a, nPat, nTrips: tripDep0.length, tripIds, stopPatStart, stopPatP, stopPatI, board, sooner, day, running, bytes,
     // čas příjezdu (o=0) nebo odjezdu (o=1) spoje `local` ve vzoru p na pozici i, bez posunu dne
     time: (p, local, i, o) => tripDep0[patTripStart[p] + local] + prof[tripProf[patTripStart[p] + local] + 2 * i + o] };
 }
@@ -242,13 +256,39 @@ export function rideLeg(net, p, local, shift, i0, i1) {
 }
 
 // uložení do jednoho bloku (hlavička JSON + pole za sebou); gzip dělá volající
-export function serialize(net, keys = SAVED) {
-  const meta = { days: net.days, nStops: net.nStops, ...(keys.includes('patStart') ? { lines: net.lines } : {}), ...(net.fpDelta ? { fpDelta: true } : {}), arrays: keys.filter((k) => net[k]).map((k) => [k, net[k].constructor.name, net[k].length]) };
+// Úsporný zápis celých čísel (formát 2 balíku pro telefon): zigzag varint, 'z' = hodnota, 'd' = rozdíl od předchozí; stlačí se líp než čtyřbajtová čísla
+function varintEncode(arr, delta) {
+  const out = new Uint8Array(arr.length * 5 + 8);
+  let p = 0, prev = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const v = delta ? (arr[i] - prev) | 0 : arr[i] | 0;
+    prev = arr[i] | 0;
+    let z = ((v << 1) ^ (v >> 31)) >>> 0;
+    while (z > 127) { out[p++] = (z & 127) | 128; z >>>= 7; }
+    out[p++] = z;
+  }
+  return out.slice(0, p);
+}
+function varintDecode(bytes, C, n, delta) {
+  const out = new C(n);
+  let p = 0, acc = 0;
+  for (let i = 0; i < n; i++) {
+    let z = 0, shift = 0, b;
+    do { b = bytes[p++]; z |= (b & 127) << shift; shift += 7; } while (b & 128);
+    const v = (z >>> 1) ^ -(z & 1);
+    acc = delta ? (acc + v) | 0 : v;
+    out[i] = acc;
+  }
+  return out;
+}
+export function serialize(net, keys = SAVED, enc = null) {
+  const coded = new Map(keys.filter((k) => net[k] && enc?.[k]).map((k) => [k, varintEncode(net[k], enc[k] === 'd')]));
+  const meta = { days: net.days, nStops: net.nStops, ...(keys.includes('patStart') ? { lines: net.lines } : {}), ...(net.fpDelta ? { fpDelta: true } : {}), ...(net.fpSym && keys.includes('fpTo') ? { fpSym: true } : {}), arrays: keys.filter((k) => net[k]).map((k) => (coded.has(k) ? [k, net[k].constructor.name, net[k].length, enc[k], coded.get(k).length] : [k, net[k].constructor.name, net[k].length])) };
   const head = Buffer.from(JSON.stringify(meta));
   const parts = [Buffer.alloc(4), head];
   parts[0].writeUInt32LE(head.length);
   let len = 4 + head.length;
-  for (const k of keys.filter((x) => net[x])) { const pad = (4 - (len % 4)) % 4; if (pad) { parts.push(Buffer.alloc(pad)); len += pad; } const b = Buffer.from(net[k].buffer, net[k].byteOffset, net[k].byteLength); parts.push(b); len += b.length; }
+  for (const k of keys.filter((x) => net[x])) { const pad = (4 - (len % 4)) % 4; if (pad) { parts.push(Buffer.alloc(pad)); len += pad; } const b = coded.has(k) ? Buffer.from(coded.get(k)) : Buffer.from(net[k].buffer, net[k].byteOffset, net[k].byteLength); parts.push(b); len += b.length; }
   return Buffer.concat(parts);
 }
 // jedna nebo víc zapsaných částí (balík pro telefon je má zvlášť) -> síť
@@ -258,6 +298,7 @@ export function assemble(bufs, tripIds = null) {
   let delta = false;
   for (const buf of bufs) delta = readPart(buf, a) || delta;
   if (delta) undelta(a);
+  if (a.fpSym) unsym(a);
   return fromArrays(a, tripIds);
 }
 function readPart(buf, a) {
@@ -267,12 +308,14 @@ function readPart(buf, a) {
   const T = { Int32Array, Uint8Array, Uint16Array, Uint32Array, Float32Array };
   let off = 4 + hl;
   Object.assign(a, { days: meta.days, nStops: meta.nStops }, meta.lines ? { lines: meta.lines } : {});
-  for (const [k, type, n] of meta.arrays) {
+  for (const [k, type, n, code, size] of meta.arrays) {
     off += (4 - (off % 4)) % 4;
     const C = T[type];
+    if (code) { a[k] = varintDecode(buf.subarray(off, off + size), C, n, code === 'd'); off += size; continue; }
     a[k] = new C(buf.buffer.slice(buf.byteOffset + off, buf.byteOffset + off + n * C.BYTES_PER_ELEMENT));
     off += n * C.BYTES_PER_ELEMENT;
   }
+  if (meta.fpSym) a.fpSym = true;
   return Boolean(meta.fpDelta);
 }
 
@@ -284,14 +327,105 @@ export function slimFootpaths(net) {
   for (let s = 0; s < nStops; s++) {
     let prev = s;
     for (const [a, b] of [[fpStart[s], fpNear?.[s] ?? fpStart[s + 1]], [fpNear?.[s] ?? fpStart[s + 1], fpStart[s + 1]]]) {
-      const order = Array.from({ length: b - a }, (_, i) => a + i).sort((x, y) => fpTo[x] - fpTo[y]);
-      for (let q = a; q < b; q++) { const e = order[q - a]; to[q] = fpTo[e] - prev; prev = fpTo[e]; sec[q] = fpSec[e]; }
+      const k = b - a, order = new Float64Array(k);
+      for (let i = 0; i < k; i++) order[i] = fpTo[a + i] * k + i; // cíl a pořadí v jednom čísle: řadí se bez porovnávací funkce
+      order.sort();
+      for (let q = a; q < b; q++) { const e = a + order[q - a] % k; to[q] = fpTo[e] - prev; prev = fpTo[e]; sec[q] = fpSec[e]; }
     }
   }
   return { ...net, fpTo: to, fpSec: sec, fpDelta: true };
 }
 function undelta({ nStops, fpStart, fpTo }) {
   for (let s = 0; s < nStops; s++) for (let e = fpStart[s], prev = s; e < fpStart[s + 1]; e++) { prev += fpTo[e]; fpTo[e] = prev; }
+}
+
+// Přesuny pěšky jsou skoro vždy souměrné (a→b i b→a stejně dlouho: 99,6 %), proto se zapíše jen směr z nižšího čísla zastávky na vyšší
+// a druhý směr se v telefonu dopočítá; dvojice, kde to neplatí (nebo ze zastávky sama na sebe), jdou celé do polí fpx* (zdroj, cíl, vteřiny, 1 = delší přesun).
+// Výsledek po rozbalení je shodný s tím, co vyrobí slimFootpaths (řádky seřazené podle cíle, zvlášť běžné a delší). Půlka dat.
+export function symFootpaths(net) {
+  const n = net.nStops, { fpStart, fpTo, fpSec } = net;
+  const near = (s) => net.fpNear?.[s] ?? fpStart[s + 1];
+  // Přesuny DO každé zastávky (zdroj a číslo přesunu); opačný směr se pak najde v poli podle zastávky. Dřív Map o milionech položek: 4,5 s po každém startu serveru.
+  const inStart = new Int32Array(n + 1), m0 = fpTo.length;
+  for (let e = 0; e < m0; e++) inStart[fpTo[e] + 1]++;
+  for (let s = 0; s < n; s++) inStart[s + 1] += inStart[s];
+  const inFrom = new Int32Array(m0), inEdge = new Int32Array(m0), fill = inStart.slice(0, n);
+  for (let s = 0; s < n; s++) for (let e = fpStart[s]; e < fpStart[s + 1]; e++) { const q = fill[fpTo[e]]++; inFrom[q] = s; inEdge[q] = e; }
+  const back = [new Int32Array(n).fill(-1), new Int32Array(n).fill(-1)]; // [běžné, delší]: zdroj -> vteřiny do s
+  const rows = Array.from({ length: n }, () => [[], []]), ex = [];
+  for (let s = 0; s < n; s++) {
+    for (let q = inStart[s]; q < inStart[s + 1]; q++) back[inEdge[q] >= near(inFrom[q]) ? 1 : 0][inFrom[q]] = fpSec[inEdge[q]];
+    for (let e = fpStart[s]; e < fpStart[s + 1]; e++) {
+      const g = e >= near(s) ? 1 : 0, t = fpTo[e];
+      if (fpSec[e] >= 4096 || t === s || back[g][t] !== fpSec[e]) ex.push([s, t, fpSec[e], g]);
+      else if (t > s) rows[s][g].push(e);
+    }
+    for (let q = inStart[s]; q < inStart[s + 1]; q++) back[0][inFrom[q]] = back[1][inFrom[q]] = -1;
+  }
+  const m = rows.reduce((c, r) => c + r[0].length + r[1].length, 0);
+  const start = new Int32Array(n + 1), nearEnd = new Int32Array(n), to = new Int32Array(m), sec = new Int32Array(m);
+  for (let s = 0, q = 0; s < n; s++) {
+    for (const e of rows[s][0]) { to[q] = fpTo[e]; sec[q++] = fpSec[e]; }
+    nearEnd[s] = q;
+    for (const e of rows[s][1]) { to[q] = fpTo[e]; sec[q++] = fpSec[e]; }
+    start[s + 1] = q;
+  }
+  return slimFootpaths({ ...net, fpStart: start, fpNear: nearEnd, fpTo: to, fpSec: sec, fpSym: true,
+    fpxS: Int32Array.from(ex, (x) => x[0]), fpxT: Int32Array.from(ex, (x) => x[1]), fpxSec: Int32Array.from(ex, (x) => x[2]), fpxG: Uint8Array.from(ex, (x) => x[3]) });
+}
+// opak symFootpaths (po undelta): doplní druhý směr a vrátí běžné pole přesunů
+function unsym(a) {
+  const n = a.nStops, { fpStart, fpNear, fpTo, fpSec } = a;
+  const cnt = [new Int32Array(n + 1), new Int32Array(n + 1)];
+  for (let s = 0; s < n; s++) for (let e = fpStart[s]; e < fpStart[s + 1]; e++) { const g = e >= fpNear[s] ? 1 : 0; cnt[g][s]++; cnt[g][fpTo[e]]++; }
+  for (let i = 0; i < (a.fpxS?.length ?? 0); i++) cnt[a.fpxG[i]][a.fpxS[i]]++;
+  const start = new Int32Array(n + 1), nearEnd = new Int32Array(n);
+  for (let s = 0; s < n; s++) { nearEnd[s] = start[s] + cnt[0][s]; start[s + 1] = nearEnd[s] + cnt[1][s]; }
+  const keys = new Float64Array(start[n]), pos = [Int32Array.from(start.subarray(0, n)), Int32Array.from(nearEnd)];
+  const put = (g, s, t, c) => { keys[pos[g][s]++] = t * 4096 + c; };
+  for (let s = 0; s < n; s++) for (let e = fpStart[s]; e < fpStart[s + 1]; e++) { const g = e >= fpNear[s] ? 1 : 0; put(g, s, fpTo[e], fpSec[e]); put(g, fpTo[e], s, fpSec[e]); }
+  for (let i = 0; i < (a.fpxS?.length ?? 0); i++) put(a.fpxG[i], a.fpxS[i], a.fpxT[i], a.fpxSec[i]);
+  const to = new Int32Array(keys.length), sec = new Int32Array(keys.length);
+  for (let s = 0; s < n; s++) {
+    for (const [x, y] of [[start[s], nearEnd[s]], [nearEnd[s], start[s + 1]]]) keys.subarray(x, y).sort();
+    for (let q = start[s]; q < start[s + 1]; q++) { to[q] = Math.floor(keys[q] / 4096); sec[q] = keys[q] % 4096; }
+  }
+  Object.assign(a, { fpStart: start, fpNear: nearEnd, fpTo: to, fpSec: sec });
+  delete a.fpSym; delete a.fpxS; delete a.fpxT; delete a.fpxSec; delete a.fpxG;
+}
+
+// síť jen s přesuny v rámci uzlu (nástupiště téže stanice): volba „pěšky jen v uzlu“; ostatní pole zůstávají sdílená
+export function nodeWalks(net) {
+  const n = net.nStops, { stopNode, fpStart, fpTo, fpSec } = net;
+  const start = new Int32Array(n + 1), to = [], sec = [];
+  for (let s = 0; s < n; s++) {
+    for (let e = fpStart[s]; e < fpStart[s + 1]; e++) if (stopNode ? stopNode[s] === stopNode[fpTo[e]] : false) { to.push(fpTo[e]); sec.push(fpSec[e]); }
+    start[s + 1] = to.length;
+  }
+  return { ...net, fpStart: start, fpNear: start.slice(1), fpTo: Int32Array.from(to), fpSec: Int32Array.from(sec) };
+}
+
+// Bezbariérovost (volba v hledání, ve výchozím stavu vypnutá). tripWc = 2 bity na spoj, stopWc = bajt na zastávku;
+// 1 ano, 2 ne, 0 zdroj neříká.
+export const tripAccess = (net, g) => (net.tripWc ? (net.tripWc[g >> 2] >> ((g & 3) * 2)) & 3 : 0);
+export const stopAccess = (net, s) => net.stopWc?.[s] ?? 0;
+// Síť bez spojů, které bezbariérové nejsou, a bez nástupu a výstupu v nepřístupných stanicích vlaku a metra (schody). Zastávka
+// na ulici s „ne“ (vysoký nebo chybějící nástupní ostrůvek) zůstává: v Praze je jich 5302 z 6452 se známým údajem a hledání by
+// skoro nic nenašlo; výsledek na ni upozorní (query.js). Spoj se nemaže, jen dostane kalendář, který nikdy nejede – vzory
+// i čísla spojů zůstávají, takže běžné hledání se nijak nemění a živá zpoždění pasují na obě sítě.
+export function stepFree(net) {
+  const never = net.svcMask.length, svcMask = new Uint32Array(never + 1);
+  svcMask.set(net.svcMask);
+  const tripSvc = never < 65536 ? Uint16Array.from(net.tripSvc) : Uint32Array.from(net.tripSvc);
+  for (let g = 0; g < tripSvc.length; g++) if (tripAccess(net, g) === 2) tripSvc[g] = never;
+  const patFlags = net.patFlags.slice(), rail = net.lines.map((l) => l.kind === 'train' || l.kind === 'metro');
+  for (let p = 0; p < net.patStart.length - 1; p++) {
+    if (!rail[net.patTag[p]]) continue;
+    for (let i = net.patStart[p]; i < net.patStart[p + 1]; i++) if (stopAccess(net, net.patStops[i]) === 2) patFlags[i] = 0;
+  }
+  const a = { days: net.days, nStops: net.nStops, lines: net.lines, svcMask, tripSvc, patFlags };
+  for (const k of SAVED) if (!(k in a)) a[k] = net[k];
+  return fromArrays(a, net.tripIds);
 }
 
 // síť bez delších přesunů (menší balík pro telefon, když je uživatel nechce)
@@ -312,21 +446,27 @@ export function withoutFar(net) {
 // v cíli do T“ je v ní obyčejné „nejdřívější příjezd“, takže oba algoritmy se pro hledání podle příjezdu nemění.
 // tripIds zrcadlené sítě = index spoje v původní síti.
 export function mirrorNet(net) {
-  const { days, nStops, patStart, patStops, patFlags, patTripStart, tripSvc, svcMask, fpStart, fpNear, fpTo, fpSec, time } = net;
+  const { days, nStops, patStart, patStops, patFlags, patTripStart, tripSvc, svcMask, fpStart, fpNear, fpTo, fpSec } = net;
   const services = Array.from(svcMask, (m) => { let r = 0; for (let d = 0; d < days; d++) if (m & (1 << d)) r |= 1 << (days - 1 - d); return r >>> 0; });
-  const b = makeBuilder({ nodes: new Array(nStops).fill(null), days, services, keepIds: true });
-  for (let p = 0; p < patStart.length - 1; p++) {
-    const ps = patStart[p], n = patStart[p + 1] - ps;
-    const stops = new Array(n), flags = new Array(n);
-    for (let i = 0; i < n; i++) { const f = patFlags[ps + n - 1 - i]; stops[i] = patStops[ps + n - 1 - i]; flags[i] = ((f & 1) << 1) | ((f & 2) >> 1); }
-    for (let g = patTripStart[p], e = patTripStart[p + 1]; g < e; g++) {
-      const local = g - patTripStart[p];
-      const arr = new Array(n), dep = new Array(n);
-      for (let i = 0; i < n; i++) { arr[i] = 2 * DAY - time(p, local, n - 1 - i, 1); dep[i] = 2 * DAY - time(p, local, n - 1 - i, 0); }
-      b.addTrip(g, tripSvc[g], stops, arr, dep, flags, null, net.patTag[p]);
+  // Přímo z hotových polí, vzor po vzoru (dřív stavba po spojích: 5 s na síť při každém startu serveru i při prvním hledání v telefonu).
+  // Spoje ve vzoru se nepředjíždějí, takže obrácené pořadí je zase seřazené; profil se obrátí jednou pro všechny spoje, které ho sdílejí.
+  const nPat = patStart.length - 1, nTr = tripSvc.length, { tripDep0, tripProf, prof } = net;
+  const m = { patStart, patTripStart, patTag: net.patTag, patStops: new Int32Array(patStops.length), patFlags: new Uint8Array(patStops.length), patSeq: new Int32Array(patStops.length), patMax: new Int32Array(nPat),
+    tripDep0: new Int32Array(nTr), tripProf: new Int32Array(nTr), tripSvc: new tripSvc.constructor(nTr), prof: new Int32Array(prof.length), svcMask: Uint32Array.from(services), tripIds: new Array(nTr) };
+  const turned = new Uint8Array(prof.length);
+  for (let p = 0; p < nPat; p++) {
+    const ps = patStart[p], n = patStart[p + 1] - ps, first = patTripStart[p], last = patTripStart[p + 1] - 1;
+    for (let i = 0; i < n; i++) { const o = ps + n - 1 - i, f = patFlags[o]; m.patStops[ps + i] = patStops[o]; m.patFlags[ps + i] = ((f & 1) << 1) | ((f & 2) >> 1); m.patSeq[ps + i] = i; }
+    let max = 0;
+    for (let g = last, q = first; g >= first; g--, q++) {
+      const po = tripProf[g], end = prof[po + 2 * (n - 1)]; // příjezd do poslední = odjezd z první zrcadlené
+      if (!turned[po]) { turned[po] = 1; for (let i = 0; i < n; i++) { const o = po + 2 * (n - 1 - i); m.prof[po + 2 * i] = end - prof[o + 1]; m.prof[po + 2 * i + 1] = end - prof[o]; } }
+      m.tripIds[q] = g; m.tripProf[q] = po; m.tripSvc[q] = tripSvc[g];
+      const d0 = m.tripDep0[q] = 2 * DAY - tripDep0[g] - end;
+      max = Math.max(max, d0 + Math.max(m.prof[po + 2 * (n - 1)], m.prof[po + 2 * (n - 1) + 1]));
     }
+    m.patMax[p] = max;
   }
-  const m = b.finish({ transfers: [] });
   // pěší přestupy opačným směrem (už jsou přechodně uzavřené)
   const start = new Int32Array(nStops + 1);
   for (let e = 0; e < fpTo.length; e++) start[fpTo[e] + 1]++;

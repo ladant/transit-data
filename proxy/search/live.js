@@ -54,7 +54,7 @@ export function patchNet(net, changes) {
     let max = 0;
     tripDep0[g] = c.dep[0]; tripProf[g] = po; tripSvc[g] = c.svc;
     for (let i = 0; i < n; i++) {
-      patStops[ps + i] = net.patStops[src + i]; patSeq[ps + i] = net.patSeq[src + i]; patFlags[ps + i] = c.flags?.[i] ?? net.patFlags[src + i];
+      patStops[ps + i] = net.patStops[src + i]; patSeq[ps + i] = net.patSeq[src + i]; patFlags[ps + i] = (c.flags?.[i] ?? 3) & net.patFlags[src + i]; // hlášení zastavení jen ruší; co síť zavřela (stepFree), neotevře
       prof[po + 2 * i] = c.arr[i] - c.dep[0]; prof[po + 2 * i + 1] = c.dep[i] - c.dep[0];
       max = Math.max(max, c.arr[i], c.dep[i]);
     }

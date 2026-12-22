@@ -31,10 +31,21 @@ function lastSign(via, to) {
   return '';
 }
 
+// Vůz, ze kterého je to k cíli nejblíž (times = vůz -> s). Zdroj u nástupiště uvádí jen vozy, u kterých nějaká cesta začíná:
+// jediný vůz = ten u východu. Skoro stejně daleko (CAR_TIE s) = oba; z tří a víc už rada není a nic se neříká.
+const CAR_TIE = 8;
+export function bestCars(times) {
+  const min = Math.min(...times.values());
+  const cars = [...times].filter(([, sec]) => sec <= min + CAR_TIE).map(([car]) => car).sort((a, b) => a - b);
+  return Number.isFinite(min) && cars.length <= 2 ? cars : null;
+}
+
 // stopRows = celý stops.txt, pathRows = pathways.txt. Vrací nástupiště s cestou ven:
 // Map stop_id -> [{ lat, lon (vchod), out: s z nástupiště ke vchodu, in: s od vchodu na nástupiště }]
-// a přestupy uvnitř [[z, do, s, nápis]]. Vchody nesou jméno (E1…) a nápis cesty k nim.
-export function stationPaths(stopRows, pathRows) {
+// a přestupy uvnitř [[z, do, s, nápis, vozy]]. Vchody nesou jméno (E1…) a nápis cesty k nim.
+// carRows = vehicle_boardings.txt (PID metro: místo na nástupišti -> kolikátý vůz tam stojí, 1 = čelo soupravy;
+// ověřeno 22. 12. podle souřadnic a směru jízdy na všech 70 nástupištích s více vozy).
+export function stationPaths(stopRows, pathRows, carRows = []) {
   const byId = new Map(stopRows.map((s) => [s.stop_id, s]));
   const fwd = new Map(), back = new Map();
   const edge = (a, b, c, sign = '') => {
@@ -49,6 +60,20 @@ export function stationPaths(stopRows, pathRows) {
     edge(a.stop_id, b.stop_id, c, signText(p.signposted_as));
     if (p.is_bidirectional === '1') edge(b.stop_id, a.stop_id, c, signText(p.reversed_signposted_as));
   }
+  // z kterého vozu je to kam nejblíž: ještě bez nulových spojek níž, ty by z jednoho konce nástupiště na druhý přenesly zadarmo
+  const carTimes = new Map(); // nástupiště -> Map(východ nebo jiné nástupiště -> Map(vůz -> s))
+  for (const r of carRows) {
+    const area = byId.get(r.boarding_area_id), id = area?.parent_station, car = Number(r.child_sequence);
+    if (!byId.has(id) || !(car > 0)) continue;
+    const targets = carTimes.get(id) ?? carTimes.set(id, new Map()).get(id);
+    for (const [v, sec] of cheapest(fwd, r.boarding_area_id)) {
+      const s = byId.get(v), to = s.location_type === '4' ? s.parent_station : v;
+      if (to === id) continue;
+      const times = targets.get(to) ?? targets.set(to, new Map()).get(to);
+      if (!(times.get(car) <= sec)) times.set(car, sec);
+    }
+  }
+  const carsTo = (id, to) => { const times = carTimes.get(id)?.get(to); return times ? bestCars(times) : null; };
   // cesty vedou k nástupním místům (typ 4), ta patří k nástupišti
   const platforms = new Set();
   for (const s of stopRows) {
@@ -65,10 +90,11 @@ export function stationPaths(stopRows, pathRows) {
     const exits = [];
     for (const [e, sec] of to) {
       const s = byId.get(e);
-      if (s.location_type === '2' && from.has(e)) exits.push({ ...at(s), out: sec, in: from.get(e), name: s.stop_name ?? '', sign: lastSign(via, e) });
+      const cars = s.location_type === '2' ? carsTo(id, e) : null;
+      if (s.location_type === '2' && from.has(e)) exits.push({ ...at(s), out: sec, in: from.get(e), name: s.stop_name ?? '', sign: lastSign(via, e), ...(cars ? { cars } : {}) });
     }
     if (exits.length) out.set(id, exits);
-    for (const [other, sec] of to) if (other !== id && platforms.has(other)) inside.push([id, other, sec, lastSign(via, other)]);
+    for (const [other, sec] of to) if (other !== id && platforms.has(other)) inside.push([id, other, sec, lastSign(via, other), carsTo(id, other)]);
   }
   return { exits: out, inside };
 }

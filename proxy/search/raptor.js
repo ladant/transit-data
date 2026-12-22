@@ -6,26 +6,36 @@ import { INF, rideLeg, transferNeed } from './net.js';
 import { makeBounds } from './bound.js';
 
 const RIDE = 1, WALK = 2, START = 3, START_WALK = 4;
-// čas na pěší přestup po hranách, sdílený všemi hledáními nad stejnými přesuny (i po nových zpožděních)
+// čas na pěší přestup po hranách, sdílený všemi hledáními nad stejnými přesuny (i po nových zpožděních); v Česku 17 MB.
+// Rezerva od uživatele (extra) se přičítá až při hledání, dřív měla každá vlastní tabulku a první dotaz s ní trval o 0,3 s déle.
 const NEEDS = new WeakMap();
 
-export function makeRaptor(net, maxRounds = 8) {
-  const { nStops, nPat, patStart, patStops, patFlags, time, stopPatStart, stopPatP, stopPatI, fpStart, fpNear, fpTo, fpSec, patTag, stopChange, board, patTripStart, tripSvc, svcMask } = net;
+// Pracovní pole (v Česku ~50 MB): plánovač má jedna a dává je oběma směrům i síti s novými zpožděními. Hledání běží vždy jen
+// jedno a cesty si z polí hned přečte, takže se nemůžou poplést; dřív se po každém přepočtu zpoždění alokovala znovu.
+export function makeScratch(nStops, maxRounds = 8) {
   const K = maxRounds + 1;
   const ints = () => Array.from({ length: K }, () => new Int32Array(nStops));
   const inf = () => Array.from({ length: K }, () => new Int32Array(nStops).fill(INF));
   const bytes = () => Array.from({ length: K }, () => new Uint8Array(nStops));
-  const ride = inf(), ready = inf(), at = inf(); // po kolech: příjezd jízdou, připravenost k nástupu, příjezd (i pěšky)
-  const bestRide = new Int32Array(nStops).fill(INF), bestReady = new Int32Array(nStops).fill(INF), bestAt = new Int32Array(nStops).fill(INF);
-  // předchůdce jízdy: vzor, spoj, posun dne + 1, pozice nástupu a výstupu
-  const rP = ints(), rL = ints(), rS = ints(), rB = ints(), rE = ints();
-  // předchůdce připravenosti a příjezdu: jak (RIDE, WALK, START, START_WALK) a odkud
-  const yK = bytes(), yX = ints(), aK = bytes(), aX = ints();
-  const patQ = new Int32Array(nPat).fill(-1); // pro vzor: nejnižší pozice označené zastávky
-  const patList = new Int32Array(nPat);
-  const marked = new Uint8Array(nStops), rode = new Uint8Array(nStops), seen = new Uint8Array(nStops);
-  const queue = new Int32Array(nStops), rideQ = new Int32Array(nStops);
-  const touched = [];
+  return {
+    nStops, K,
+    ride: inf(), ready: inf(), at: inf(), // po kolech: příjezd jízdou, připravenost k nástupu, příjezd (i pěšky)
+    bestRide: new Int32Array(nStops).fill(INF), bestReady: new Int32Array(nStops).fill(INF), bestAt: new Int32Array(nStops).fill(INF),
+    rP: ints(), rL: ints(), rS: ints(), rB: ints(), rE: ints(), // předchůdce jízdy: vzor, spoj, posun dne + 1, pozice nástupu a výstupu
+    yK: bytes(), yX: ints(), aK: bytes(), aX: ints(), // předchůdce připravenosti a příjezdu: jak (RIDE, WALK, START, START_WALK) a odkud
+    patQ: new Int32Array(0), patList: new Int32Array(0), // podle počtu vzorů (mění se se zpožděními), zvětší se podle potřeby
+    marked: new Uint8Array(nStops), rode: new Uint8Array(nStops), seen: new Uint8Array(nStops), fresh: new Uint8Array(nStops),
+    queue: new Int32Array(nStops), rideQ: new Int32Array(nStops), touched: [],
+    lim: null, limDirty: [], // meze profilu; vznikají při prvním profilu
+  };
+}
+
+export function makeRaptor(net, maxRounds = 8, scratch = makeScratch(net.nStops, maxRounds)) {
+  const { nStops, nPat, patStart, patStops, patFlags, tripDep0, tripProf, prof, time, stopPatStart, stopPatP, stopPatI, fpStart, fpNear, fpTo, fpSec, patTag, stopChange, board, sooner, patTripStart, tripSvc, svcMask } = net;
+  const K = maxRounds + 1;
+  const { ride, ready, at, bestRide, bestReady, bestAt, rP, rL, rS, rB, rE, yK, yX, aK, aX, marked, rode, seen, fresh, queue, rideQ, touched } = scratch;
+  if (scratch.patQ.length < nPat) { scratch.patQ = new Int32Array(nPat + (nPat >> 3)).fill(-1); scratch.patList = new Int32Array(nPat + (nPat >> 3)); }
+  const { patQ, patList } = scratch; // patQ = pro vzor nejnižší pozice označené zastávky
   let qn = 0;
 
   const touch = (s) => { if (!seen[s]) { seen[s] = 1; touched.push(s); } };
@@ -40,14 +50,13 @@ export function makeRaptor(net, maxRounds = 8) {
   const endOf = (long) => (long || !fpNear ? ends : fpNear);
   // čas potřebný na pěší přestup po každé hraně: spočítá se jednou pro dané nastavení, ne v horké smyčce
   const needs = NEEDS.get(fpTo) ?? NEEDS.set(fpTo, new Map()).get(fpTo);
-  function walkNeeds(minChange, extra) {
-    const key = minChange * 100_000 + extra;
-    let a = needs.get(key);
+  function walkNeeds(minChange) {
+    let a = needs.get(minChange);
     if (!a) {
       a = new Int32Array(fpTo.length);
-      for (let s = 0; s < nStops; s++) for (let e = fpStart[s]; e < fpStart[s + 1]; e++) a[e] = Math.max(0, transferNeed(net, s, fpTo[e], fpSec[e], minChange) + extra);
-      if (needs.size >= 3) needs.delete(needs.keys().next().value); // v Česku 15 MB na jedno nastavení přestupu
-      needs.set(key, a);
+      for (let s = 0; s < nStops; s++) for (let e = fpStart[s]; e < fpStart[s + 1]; e++) a[e] = transferNeed(net, s, fpTo[e], fpSec[e], minChange);
+      if (needs.size >= 2) needs.delete(needs.keys().next().value);
+      needs.set(minChange, a);
     }
     return a;
   }
@@ -92,6 +101,7 @@ export function makeRaptor(net, maxRounds = 8) {
     return into;
   }
 
+  const blockOf = (dsts) => { const m = new Uint8Array(nStops); for (const x of dsts) m[x] = 1; return m; };
   function setAt(k, s, t, kind, from) {
     if (t >= bestAt[s]) return;
     touch(s);
@@ -99,10 +109,12 @@ export function makeRaptor(net, maxRounds = 8) {
   }
 
   // access = Map(zastávka -> s): jak dlouho trvá dojít na začátek (hledání od polohy); egress totéž od cíle (zpětné hledání)
-  function run(srcs, dsts, d, t0, minChange, extra, rideLimit, skip, fromRide, long = false, access = null, egress = null) {
-    const fpEnd = endOf(long), fpNeed = walkNeeds(minChange, extra), dmask = daysMask(d);
-    const walks = walksOf(dmask), wEnd = long || !fpNear ? walks.start.subarray(1) : walks.near, into = intoTargets(dsts, walks.useful, long);
-    const lb = bounds(dsts, egress);
+  // cap = příjezd, který už někdo umí (z jiného hledání): co by dojelo později, se vůbec neprochází
+  function run(srcs, dsts, d, t0, minChange, extra, rideLimit, skip, fromRide, long = false, access = null, egress = null, exact = false, cap = INF - 1) {
+    const fpEnd = endOf(long), fpNeed = walkNeeds(minChange), dmask = daysMask(d);
+    const walks = walksOf(dmask), wEnd = long || !fpNear ? walks.start.subarray(1) : walks.near, into = exact ? null : intoTargets(dsts, walks.useful, long);
+    const block = exact ? blockOf(dsts) : null; // „jen zadané zastávky“: do cílových zastávek se nechodí pěšky
+    const lb = bounds(dsts, egress, cap < INF - 1 ? cap + 1 - t0 : INF);
     // nejkratší přestup na zastávce: podle dopravce (stanice), jinak minChange; extra = rezerva navíc všude
     const need = (s) => Math.max(0, (stopChange?.[s] || minChange) + extra); // ubraná rezerva: nejmíň nula
     for (const s of touched) { seen[s] = 0; bestRide[s] = bestReady[s] = bestAt[s] = INF; for (let k = 0; k < K; k++) ride[k][s] = ready[k][s] = at[k][s] = INF; }
@@ -110,11 +122,11 @@ export function makeRaptor(net, maxRounds = 8) {
     qn = 0;
     const first = fromRide ? need(srcs[0]) : 0; // navazuju na jízdu: i první nástup potřebuje čas na přestup
     for (const s of srcs) { const t = t0 + (access?.get(s) ?? 0); setAt(0, s, t, START, s); setReady(0, s, t + first, START, s); }
-    for (const s of srcs) for (let e = fpStart[s]; e < fpEnd[s]; e++) {
+    if (!exact) for (const s of srcs) for (let e = fpStart[s]; e < fpEnd[s]; e++) {
       const y = fpTo[e], from = t0 + (access?.get(s) ?? 0);
       setAt(0, y, from + fpSec[e], START_WALK, s); setReady(0, y, from + Math.max(fpSec[e], first), START_WALK, s);
     }
-    const dstBest = () => { let m = INF; for (const x of dsts) { const t = bestAt[x] + (egress?.get(x) ?? 0); if (t < m) m = t; } return m; };
+    const dstBest = () => { let m = cap + 1; for (const x of dsts) { const t = bestAt[x] + (egress?.get(x) ?? 0); if (t < m) m = t; } return m; };
     let ub = dstBest(); // nejlepší příjezd do cíle
     let rounds = 0;
     for (let k = 1; k <= rideLimit && qn > 0; k++) {
@@ -124,6 +136,7 @@ export function makeRaptor(net, maxRounds = 8) {
       for (let a = 0; a < qn; a++) {
         const s = queue[a];
         marked[s] = 0;
+        if (ready[k - 1][s] + lb[s] >= ub) continue; // odsud už dřív než dosud nejlíp ne
         for (let e = stopPatStart[s]; e < stopPatStart[s + 1]; e++) {
           const p = stopPatP[e], i = stopPatI[e];
           if (!(patDays[p] & dmask) || (skip && skip[patTag[p]])) continue; // ten den nejede, nebo skrytá linka či druh dopravy
@@ -139,11 +152,11 @@ export function makeRaptor(net, maxRounds = 8) {
         const i0 = patQ[p];
         patQ[p] = -1;
         const ps = patStart[p], len = patStart[p + 1] - ps;
-        let local = -1, shift = 0, boardI = 0;
+        let local = -1, shift = 0, boardI = 0, base = 0, pp = 0, idx = -1; // base = začátek nasazeného spoje, pp = jeho časy v poli prof
         for (let i = i0; i < len; i++) {
           const s = patStops[ps + i], fl = patFlags[ps + i];
           if (local >= 0 && (fl & 2)) {
-            const arr = time(p, local, i, 0) + 86_400 * shift;
+            const arr = base + prof[pp + 2 * i];
             if (arr < bestRide[s] && arr + lb[s] < ub) {
               touch(s);
               cur[s] = arr; bestRide[s] = arr;
@@ -152,10 +165,13 @@ export function makeRaptor(net, maxRounds = 8) {
             }
           }
           // nástup, jestli jsme v zastávce připravení před odjezdem nasazeného spoje (nebo ještě žádný nemáme)
-          if ((fl & 1) && i < len - 1 && prev[s] < INF && (local < 0 || prev[s] < time(p, local, i, 1) + 86_400 * shift)) {
+          // (a dá-li se odsud do cíle vůbec dojet dřív než dosud nejlíp; mez cíle se od minulého kola mohla zlepšit)
+          if ((fl & 1) && i < len - 1 && prev[s] + lb[s] < ub && (local < 0 || (prev[s] < base + prof[pp + 2 * i + 1] && sooner(p, i, prev[s], d, idx, shift, base + prof[pp + 2 * i + 1])))) {
             const r = board(p, i, prev[s], d);
-            if (r.local >= 0 && (local < 0 || r.dep < time(p, local, i, 1) + 86_400 * shift)) {
-              local = r.local; shift = r.shift; boardI = i;
+            if (r.local >= 0 && (local < 0 || r.dep < base + prof[pp + 2 * i + 1])) {
+              local = r.local; shift = r.shift; boardI = i; idx = r.idx;
+              const g = patTripStart[p] + local;
+              base = tripDep0[g] + 86_400 * shift; pp = tripProf[g];
             }
           }
         }
@@ -169,8 +185,9 @@ export function makeRaptor(net, maxRounds = 8) {
         if (t + c + lb[s] < ub) setReady(k, s, t + c, RIDE, s);
         for (let n = walks.start[s], end = wEnd[s]; n < end; n++) {
           const e = walks.edge[n], y = fpTo[e], rest = ub - lb[y];
+          if (block?.[y]) continue;
           if (t + fpSec[e] < rest) setAt(k, y, t + fpSec[e], WALK, s);
-          const r = t + fpNeed[e];
+          const w = fpNeed[e] + extra, r = t + (w > 0 ? w : 0); // ubraná rezerva: nejmíň nula
           if (r < rest) setReady(k, y, r, WALK, s);
         }
         const last = into?.get(s);
@@ -202,8 +219,7 @@ export function makeRaptor(net, maxRounds = 8) {
   // Profilové hledání (rRAPTOR): všechny výhodné cesty s odjezdem v okně <t0, t1> (s od půlnoci dne d) jedním
   // průchodem. Odjezdy se berou od nejpozdějšího a popisky zůstávají, takže dřívější odjezd spočítá jen to, co jím jde
   // zlepšit. Meze se proto drží po kolech („nejlíp s nejvýš k jízdami“), jinak by cesta s méně přestupy zmizela.
-  let limRide = null, limReady = null, limAt = null;
-  const fresh = new Uint8Array(nStops); // připravenost zlepšená v minulém kole: jen tam má smysl nastupovat
+  // fresh = připravenost zlepšená v minulém kole: jen tam má smysl nastupovat
   const best = new Int32Array(K);
   // zapíše t jako mez pro k a víc jízd; false = s nejvýš k jízdami to už stejně dobře umím
   const lower = (lim, s, k, t) => {
@@ -215,15 +231,16 @@ export function makeRaptor(net, maxRounds = 8) {
   };
 
   function profile(srcs, dsts, d, t0, t1, opt = {}) {
-    const { minChange = 0, extra = 0, maxRides = maxRounds, skip = null, long = false, access = null, until = INF - 1 } = opt;
-    const fpEnd = endOf(long), fpNeed = walkNeeds(minChange, extra), dmask = daysMask(d);
-    const walks = walksOf(dmask), wEnd = long || !fpNear ? walks.start.subarray(1) : walks.near, into = intoTargets(dsts, walks.useful, long);
-    const lb = bounds(dsts, null);
+    const { minChange = 0, extra = 0, maxRides = maxRounds, skip = null, long = false, access = null, until = INF - 1, exact = false } = opt;
+    const fpEnd = endOf(long), fpNeed = walkNeeds(minChange), dmask = daysMask(d);
+    const walks = walksOf(dmask), wEnd = long || !fpNear ? walks.start.subarray(1) : walks.near, into = exact ? null : intoTargets(dsts, walks.useful, long);
+    const block = exact ? blockOf(dsts) : null;
+    const lb = bounds(dsts, null, until < INF - 1 ? until + 1 - t0 : INF);
     const limit = Math.min(maxRides, maxRounds);
     const need = (s) => Math.max(0, (stopChange?.[s] || minChange) + extra); // ubraná rezerva: nejmíň nula
     // odkud se dá vyrazit: zastávky stanice a zastávky pěšky od nich
     const starts = new Map(srcs.map((s) => [s, { w: access?.get(s) ?? 0, kind: START, from: s }]));
-    for (const s of srcs) for (let e = fpStart[s]; e < fpEnd[s]; e++) {
+    if (!exact) for (const s of srcs) for (let e = fpStart[s]; e < fpEnd[s]; e++) {
       const y = fpTo[e], w = (access?.get(s) ?? 0) + fpSec[e];
       if (!starts.has(y) || starts.get(y).w > w) starts.set(y, { w, kind: START_WALK, from: s });
     }
@@ -246,6 +263,7 @@ export function makeRaptor(net, maxRounds = 8) {
         for (; lo < end; lo++) {
           const tau = time(p, list[lo], i, 1) + shift;
           if (tau > t1) break;
+          if (tau + st.w + lb[y] > until) continue; // do požadovaného příjezdu se odsud nedá dojet
           const key = Math.floor(tau / 60);
           (deps.get(key) ?? deps.set(key, []).get(key)).push(y, tau);
         }
@@ -254,9 +272,12 @@ export function makeRaptor(net, maxRounds = 8) {
     if (!deps.size) return [];
 
     // začátek: nejlepší cesty s odjezdem po okně – ty z okna, které nejsou lepší než ony, se vůbec nespočítají
-    run(srcs, dsts, d, t1 + 1, minChange, extra, limit, skip, false, long, access);
-    limRide ??= new Int32Array(nStops * K); limReady ??= new Int32Array(nStops * K); limAt ??= new Int32Array(nStops * K);
-    limRide.fill(INF); limReady.fill(INF); limAt.fill(INF);
+    run(srcs, dsts, d, t1 + 1, minChange, extra, limit, skip, false, long, access, null, exact, until);
+    scratch.lim ??= [0, 1, 2].map(() => new Int32Array(nStops * K).fill(INF));
+    const [limRide, limReady, limAt] = scratch.lim;
+    if (scratch.limDirty) for (const s of scratch.limDirty) { limRide.fill(INF, s * K, s * K + K); limReady.fill(INF, s * K, s * K + K); limAt.fill(INF, s * K, s * K + K); } // jen co změnil minulý profil
+    else { limRide.fill(INF); limReady.fill(INF); limAt.fill(INF); }
+    scratch.limDirty = null; // kdyby hledání spadlo uprostřed, příště se vyčistí všechno
     for (const s of touched) {
       for (let k = 0, a = INF, b = INF, c = INF; k < K; k++) {
         if (ride[k][s] < a) a = ride[k][s];
@@ -291,6 +312,7 @@ export function makeRaptor(net, maxRounds = 8) {
         for (let a = 0; a < qn; a++) {
           const s = queue[a];
           marked[s] = 0;
+          if (ready[k - 1][s] + lb[s] >= ub) continue;
           fresh[s] = 1;
           for (let e = stopPatStart[s]; e < stopPatStart[s + 1]; e++) {
             const p = stopPatP[e], i = stopPatI[e];
@@ -307,11 +329,11 @@ export function makeRaptor(net, maxRounds = 8) {
           const i0 = patQ[p];
           patQ[p] = -1;
           const ps = patStart[p], len = patStart[p + 1] - ps;
-          let local = -1, shift = 0, boardI = 0;
+          let local = -1, shift = 0, boardI = 0, base = 0, pp = 0, idx = -1;
           for (let i = i0; i < len; i++) {
             const s = patStops[ps + i], fl = patFlags[ps + i];
             if (local >= 0 && (fl & 2)) {
-              const arr = time(p, local, i, 0) + 86_400 * shift;
+              const arr = base + prof[pp + 2 * i];
               if (arr + lb[s] < ub && lower(limRide, s, k, arr)) {
                 touch(s);
                 cur[s] = arr;
@@ -319,10 +341,12 @@ export function makeRaptor(net, maxRounds = 8) {
                 if (!rode[s]) { rode[s] = 1; rideQ[nr++] = s; }
               }
             }
-            if ((fl & 1) && fresh[s] && i < len - 1 && prev[s] < INF && (local < 0 || prev[s] < time(p, local, i, 1) + 86_400 * shift)) {
+            if ((fl & 1) && fresh[s] && i < len - 1 && prev[s] + lb[s] < ub && (local < 0 || (prev[s] < base + prof[pp + 2 * i + 1] && sooner(p, i, prev[s], d, idx, shift, base + prof[pp + 2 * i + 1])))) {
               const r = board(p, i, prev[s], d);
-              if (r.local >= 0 && (local < 0 || r.dep < time(p, local, i, 1) + 86_400 * shift)) {
-                local = r.local; shift = r.shift; boardI = i;
+              if (r.local >= 0 && (local < 0 || r.dep < base + prof[pp + 2 * i + 1])) {
+                local = r.local; shift = r.shift; boardI = i; idx = r.idx;
+                const g = patTripStart[p] + local;
+                base = tripDep0[g] + 86_400 * shift; pp = tripProf[g];
               }
             }
           }
@@ -346,8 +370,10 @@ export function makeRaptor(net, maxRounds = 8) {
           wait(s, t + need(s), RIDE, s);
           for (let n = walks.start[s], end = wEnd[s]; n < end; n++) {
             const e = walks.edge[n], y = fpTo[e];
+            if (block?.[y]) continue;
             reach(y, t + fpSec[e], WALK, s);
-            wait(y, t + fpNeed[e], WALK, s);
+            const w = fpNeed[e] + extra;
+            wait(y, t + (w > 0 ? w : 0), WALK, s);
           }
           const last = into?.get(s);
           if (last) for (const e of last) reach(fpTo[e], t + fpSec[e], WALK, s);
@@ -364,15 +390,17 @@ export function makeRaptor(net, maxRounds = 8) {
         for (let j = k; j < K; j++) if (a < best[j]) best[j] = a;
       }
     }
+    scratch.limDirty = touched.slice();
     return out;
   }
 
   // dotaz: srcs/dsts = pole indexů zastávek, d = den okna, t0 = čas odjezdu (s od půlnoci dne d)
   // opt: minChange = nejkratší přestup (s), maxRides = nejvýš jízd (přestupů o jednu méně), skip = Uint8Array po linkách
-  // (1 = nepoužít), fromRide = v t0 jsem právě vystoupil (minChange platí i před prvním nástupem)
+  // (1 = nepoužít), fromRide = v t0 jsem právě vystoupil (minChange platí i před prvním nástupem), cap = příjezd, který
+  // už někdo umí (s od půlnoci dne d): hledá se jen stejně brzký nebo dřívější; arrival nad cap = nic takového není
   function query(srcs, dsts, d, t0, withLegs = true, opt = {}) {
-    const { minChange = 0, extra = 0, maxRides = maxRounds, skip = null, fromRide = false, long = false, access = null, egress = null } = opt;
-    const rounds = run(srcs, dsts, d, t0, minChange, extra, Math.min(maxRides, maxRounds), skip, fromRide, long, access, egress);
+    const { minChange = 0, extra = 0, maxRides = maxRounds, skip = null, fromRide = false, long = false, access = null, egress = null, exact = false, cap = INF - 1 } = opt;
+    const rounds = run(srcs, dsts, d, t0, minChange, extra, Math.min(maxRides, maxRounds), skip, fromRide, long, access, egress, exact, cap);
     let arrival = INF, rk = -1, stop = -1;
     const byRounds = [];
     for (let k = 0; k <= rounds; k++) {

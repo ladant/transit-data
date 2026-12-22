@@ -3,9 +3,9 @@
 // se vezme hlášení dvojčete (stejná zastávka do 1,5 km a čas do 10 min), zbytek se přenáší dopředu jako jinde (live.js).
 // Dvojče se pozná podle čísla vlaku v názvu linky a shody zastávek i časů (čísla vlaků se mezi zeměmi opakují); stejná pravidla jako
 // u detailu spoje v tabulích (proxy/crossborder.js).
-import { schedule, tripPattern } from './live.js';
+import { schedule, tripPattern, dayStart } from './live.js';
+import { BORDERS } from '../countries.js';
 
-const SCOPES = ['cz:czptt', 'sk:zsr'];
 const NEAR_M = 1500, TIME_S = 600;
 export const trainNo = (name) => String(name ?? '').match(/(\d+)\s*$/)?.[1]?.replace(/^0+/, '') ?? null;
 const metres = (net, a, b) => Math.hypot((net.lat[a] - net.lat[b]) * 111_320, (net.lon[a] - net.lon[b]) * 111_320 * Math.cos(net.lat[a] * Math.PI / 180));
@@ -27,11 +27,14 @@ export function findTwins(net) {
   const pat = tripPattern(net), byNo = new Map();
   for (let g = 0; g < net.nTrips; g++) {
     const line = net.lines?.[net.patTag[pat[g]]];
-    const side = SCOPES.indexOf(line?.scope);
-    if (side < 0 || line.kind !== 'train') continue;
+    if (line?.kind !== 'train') continue;
+    const border = BORDERS.findIndex((x) => x.scopes.includes(line.scope));
+    if (border < 0) continue;
+    const side = BORDERS[border].scopes.indexOf(line.scope);
     const no = trainNo(line.name);
     if (!no) continue;
-    (byNo.get(no) ?? byNo.set(no, [[], []]).get(no))[side].push(g);
+    const key = `${border}|${no}`;
+    (byNo.get(key) ?? byNo.set(key, [[], []]).get(key))[side].push(g);
   }
   const twins = [];
   for (const [as, bs] of byNo.values()) {
@@ -64,12 +67,29 @@ export function timesFrom(s, ra, rd) {
 }
 
 // changes z feedů + reports (klíč „g:den“ -> { arr, dep } hlášená zpoždění po zastávkách) -> changes, kde spoje přes hranici
-// dostanou i hlášení dvojčete
-export function bridgeChanges(net, changes, reports) {
+// dostanou i hlášení dvojčete.
+// Slovenský systém nezná zpoždění nasbírané v Česku: dokud vlak podle řádu a českého zpoždění nevjel na Slovensko, jeho „+0/+2“ neplatí
+// (stejné pravidlo jako v detailu spoje, crossborder.js stripUnconfirmed; tady není poloha vozu, rozhoduje čas). known = spoje s hlášením.
+export function bridgeChanges(net, changes, reports, { now = null, base = null, tz = 'Europe/Prague', known = null } = {}) {
   if (!reports?.size) return changes;
   const twins = findTwins(net);
   if (!twins.length) return changes;
   const byKey = new Map(changes.map((c) => [`${c.g}:${c.di}`, c]));
+  if (now !== null && base) {
+    reports = new Map(reports);
+    for (const { a, b, pairs } of twins) {
+      const last = Math.max(...pairs.map(([, j]) => j)), sb = schedule(net, b), abroad = last + 1; // první zastávka jen ve slovenském záznamu za hranicí
+      if (abroad >= sb.dep.length) continue; // opačný směr: slovenské zastávky už má za sebou a zpoždění je skutečné
+      for (let di = 0; di < net.days; di++) {
+        const key = `${b}:${di}`, rb = reports.get(key);
+        if (!rb || byKey.get(key)?.canceled) continue;
+        const ra = reports.get(`${a}:${di}`), late = ra ? Math.max(0, ra.dep.findLast((v) => v !== null) ?? ra.arr.findLast((v) => v !== null) ?? 0) : 0;
+        if (now / 1000 >= dayStart(base, di, tz) + sb.arr[abroad] + late) continue;
+        reports.delete(key); byKey.delete(key);
+        if (!ra) known?.delete(b);
+      }
+    }
+  }
   for (const { a, b, pairs } of twins) {
     for (let di = 0; di < net.days; di++) {
       const bit = (1 << di) >>> 0;

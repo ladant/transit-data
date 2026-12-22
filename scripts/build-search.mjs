@@ -9,15 +9,13 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createSearch } from '../proxy/search/service.js';
+import { NETWORKS, MERGED_DATA } from '../proxy/countries.js';
 import { geoFill } from './build-timetable.mjs';
 import { loadOsmStops, osmIndex, loadGeoNamesTowns } from './osm-stops.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // regiony sítě (pořadí zdrojů drží config/regions.json: pid, vlaky, JMK, JDF …, pak Slovensko); povinné = bez nich sestavení selže
-const NETS = {
-  be: { regions: ['be'], fetch: ['be'], tz: 'Europe/Brussels', walk: 'be', required: /^be-/ },
-  cz: { regions: ['pid', 'cz', 'sk'], fetch: ['czpid', 'sk'], tz: 'Europe/Prague', walk: 'cz', required: /^(pid|cz-)/ },
-};
+const NETS = Object.fromEntries(NETWORKS.map((n) => [n.id, { regions: n.sources, fetch: n.data, tz: n.tz, walk: n.id, required: n.required }]));
 
 export function zipsOf(net, config, cache = join(root, 'data', 'cache')) {
   const { regions, required } = NETS[net];
@@ -59,7 +57,7 @@ function fetchMissing(net, config) {
   const cache = join(root, 'data', 'cache');
   const lacks = (r) => (config[r]?.feeds ?? []).some((f) => !existsSync(join(cache, `${f.id}.zip`)));
   for (const r of fetch) {
-    const parts = r === 'czpid' ? ['pid', 'cz'] : [r];
+    const parts = MERGED_DATA[r] ?? [r];
     if (!parts.some(lacks)) continue;
     console.log(`zdroje regionu ${r} chybí, stahuji`);
     const res = spawnSync(process.execPath, [join(root, 'scripts', 'build-timetable.mjs'), r, '--download-only'], { stdio: 'inherit' });
@@ -71,7 +69,7 @@ async function main() {
   const args = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : null; };
   const net = args[0];
-  if (!NETS[net]) throw new Error('použití: build-search.mjs <be|cz> [--out složka] [--days 1,2] [--walk soubor]');
+  if (!NETS[net]) throw new Error('použití: build-search.mjs <${Object.keys(NETS).join('|')}> [--out složka] [--days 1,2] [--walk soubor]');
   const out = join(opt('out') ?? join(root, 'data', 'search'), net);
   const days = (opt('days') ?? '1,2').split(',').map(Number);
   const config = JSON.parse(readFileSync(join(root, 'config', 'regions.json'), 'utf8'));

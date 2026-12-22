@@ -44,7 +44,7 @@ export function renameNode(node, dutch) {
 
 // Vzdálenost k uzlu a název v záhlaví: uzel s víc názvy se měří k nejbližší z jeho částí (node.x).
 export function nodeNearest(node, lat, lon) {
-  if (!node.x) return { dist: distance(lat, lon, node.lat, node.lon), name: node.n };
+  if (!node.x?.length) return { dist: distance(lat, lon, node.lat, node.lon), name: node.n };
   let best = null;
   for (const [a, b, name] of node.x) {
     const dist = distance(lat, lon, a, b);
@@ -161,7 +161,38 @@ function searchIndex(node) {
   return node._search;
 }
 
+// Stejné místo ve víc státech: zásahy dostanou country. Vrací Map(místo -> stát, který jde napřed): jezdí-li do jednoho vlak a do druhého ne
+// (nebo má aspoň desetkrát víc zastávek), je nejspíš myšlené to (Košice na Slovensku × vesnice u Kutné Hory), ledaže je telefon u toho
+// malého (do 25 km). Domácí stát se píše, jen když je to známější místo v zahraničí: šest řádků „Nová Ves · Česko“ by jen překáželo.
+const BIGGER = 10, HERE_M = 25_000;
+function markCountries(hits, near) {
+  const places = new Map(); // místo -> Map(stát -> { n, dist })
+  const home = near && countryAt(near);
+  for (const h of hits) {
+    h.place = normalize(h.node.m || h.name.replace(/\s*\([^)]*\)\s*$/, '').split(',')[0]);
+    h.country = countryOf(h.node.s[0]?.g[0] ?? '', h);
+    if (!h.country) continue;
+    const by = places.get(h.place) ?? places.set(h.place, new Map()).get(h.place);
+    const c = by.get(h.country) ?? by.set(h.country, { n: 0, train: false, dist: Infinity }).get(h.country);
+    c.n++;
+    c.train ||= h.kinds.includes('train');
+    c.dist = Math.min(c.dist, h.dist ?? Infinity);
+  }
+  const lead = new Map(), known = new Map(); // known = známější místo bez ohledu na polohu
+  for (const [place, by] of places) {
+    if (by.size < 2) continue;
+    const list = [...by].sort((a, b) => b[1].train - a[1].train || b[1].n - a[1].n), [big, next] = list;
+    const small = list.slice(1).some(([, c]) => c.dist < HERE_M);
+    if (!(big[1].train && !next[1].train) && big[1].n < next[1].n * BIGGER) continue;
+    known.set(place, big[0]);
+    if (!small) lead.set(place, big[0]);
+  }
+  for (const h of hits) if (!((places.get(h.place)?.size ?? 0) > 1) || (h.country === home && (known.get(h.place) ?? home) === home)) h.country = undefined;
+  return lead;
+}
+
 // Výsledek: { hits: [{ node, name, lat, lon, kinds }], total } — total = kolik uzlů odpovídá celkem
+// country (kód státu) mají jen zásahy, jejichž obec nebo název je mezi výsledky ve víc státech (Košice, Žilina): jinde by stát jen překážel.
 // near = { lat, lon }: stejnojmenné uzly (Bulovka v Praze i jinde) se mezi sebou řadí podle vzdálenosti od něj; jinak podle důležitosti.
 export function searchNodes(nodes, query, { limit = 12, near = null } = {}) {
   const q = normalize(query);
@@ -186,16 +217,18 @@ export function searchNodes(nodes, query, { limit = 12, near = null } = {}) {
       const rank = part.key === qExp ? 0 : part.key.startsWith(qExp) ? 1 : part.key.startsWith(first) ? 2 : 3;
       if (!best || rank < best.rank) best = { rank, part };
     }
-    hits.push({ node, name: best.part.name, lat: best.part.lat, lon: best.part.lon, kinds: ix.kinds, rank: best.rank, weight: ix.weight, key: best.part.key });
+    // ulice v závorce („Hlavní nádraží (ul.Bolzanova)“) patří ke sloupku, ne k názvu místa: ve výsledku jen „Hlavní nádraží“ a město
+    hits.push({ node, name: best.part.name.replace(/\s*\((?:v\s*)?ul\.[^)]*\)\s*$/i, '') || best.part.name, lat: best.part.lat, lon: best.part.lon, kinds: ix.kinds, rank: best.rank, weight: ix.weight, key: best.part.key });
   }
   // Stejný název (po zjednodušení) tvoří skupinu: ta se řadí podle nejdůležitějšího uzlu (velké nádraží nezapadne pod blízkou
   // zastávku podobného názvu), uvnitř skupiny podle vzdálenosti od near; bez near podle důležitosti.
   const groupWeight = new Map();
   for (const h of hits) { const k = `${h.rank}|${h.key}`; groupWeight.set(k, Math.max(groupWeight.get(k) ?? 0, h.weight)); }
   if (near) for (const h of hits) h.dist = distance(near.lat, near.lon, h.lat, h.lon);
+  const lead = markCountries(hits, near);
   hits.sort((a, b) => a.rank - b.rank || groupWeight.get(`${b.rank}|${b.key}`) - groupWeight.get(`${a.rank}|${a.key}`) || a.name.length - b.name.length
-    || a.key.localeCompare(b.key) || (near ? a.dist - b.dist : 0) || b.weight - a.weight || a.name.localeCompare(b.name, 'cs'));
-  return { hits: hits.slice(0, limit).map(({ rank, weight, key, dist, ...h }) => h), total: hits.length };
+    || a.key.localeCompare(b.key) || (b.country && b.country === lead.get(b.place)) - (a.country && a.country === lead.get(a.place)) || (near ? a.dist - b.dist : 0) || b.weight - a.weight || a.name.localeCompare(b.name, 'cs'));
+  return { hits: hits.slice(0, limit).map(({ rank, weight, key, dist, place, ...h }) => h), total: hits.length };
 }
 
 // "Kladno,Sítná" s obcí Kladno -> { title: "Sítná", town: "Kladno" }; název bez obce zůstane celý.
@@ -435,9 +468,9 @@ export function placeOf(node, name) {
 //   live = poloha od dopravce nebo živé časy (ne jen řád); stale = zpráva o poloze je stará; st = celý výsledek rideState
 // memo drží volající (poloha se nevrací zpět), exit = výstup sledované jízdy (fáze).
 // phone = poloha telefonu { lat, lon, acc, at } jen u sledované jízdy: když telefon ve voze jede, zpřesní polohu (ride.js).
-export function tripTimeline(trip, { stopId, scheduled, delay = null, now = Date.now(), memo = {}, exit = null, phone = null }) {
+export function tripTimeline(trip, { stopId, name = null, scheduled, delay = null, now = Date.now(), memo = {}, exit = null, phone = null }) {
   const view = Number.isFinite(delay) && !Number.isFinite(trip?.boardDelay) ? { ...trip, boardDelay: delay } : trip;
-  const st = rideState(view, { stopId, scheduled, exit }, now, memo, { phone });
+  const st = rideState(view, { stopId, name, scheduled, exit }, now, memo, { phone });
   if (!st) return null;
   const raw = trip.stops;
   const n = raw.length;
@@ -495,6 +528,7 @@ export function estimatePosition(times, coords, path, now = Date.now()) {
   return { lat: to.lat, lon: to.lon };
 }
 
+import { countryOf, countryAt } from '../../proxy/countries.js';
 import { rideState } from '../../proxy/ride.js';
 export { rideState } from '../../proxy/ride.js';
 import { ymdPrague, pragueMs } from '../../proxy/rules.js';
@@ -613,7 +647,10 @@ export function myCut(tl, exit, boarded = false) {
 }
 
 export function trackState(pin, tl, now = Date.now()) {
-  if (now > pin.scheduledMs + 3 * 3_600_000) return { state: 'done' };
+  // 3 h po plánovaném odjezdu je konec jen tam, kde nevíme, kdy spoj končí; dálkový vlak (Praha–Žilina přes 5 h) jede dál,
+  // dokud neskončí podle svého jízdního řádu (jinak aplikace ukončila první etapu cesty uprostřed jízdy, 21. 12.)
+  const endT = tl?.stops?.length ? Math.max(...tl.stops.slice(-2).map((s) => Math.max(s.sched ?? 0, s.pred ?? 0))) : 0;
+  if (now > Math.max(pin.scheduledMs + 3 * 3_600_000, endT + 30 * 60_000)) return { state: 'done' };
   if (!tl) return { state: 'unknown' };
   const st = tl.st;
   if (tl.ended || st.phase === 'done') return { state: 'done' };

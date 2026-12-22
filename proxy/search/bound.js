@@ -51,14 +51,26 @@ function graphOf(net) {
   for (let n = 0; n < nNodes; n++) start[n + 1] += start[n];
   const prev = new Int32Array(best.size), sec = new Int32Array(best.size), fill = start.slice(0, nNodes);
   for (const [k, w] of best) { const v = Math.floor(k / nNodes), e = fill[v]++; prev[e] = k - v * nNodes; sec[e] = w; }
-  g = { nodeOf, nNodes, start, prev, sec, nPat: net.nPat };
+  // zastávky každé stanice za sebou (dolní mez se zapisuje rovnou k zastávkám)
+  const own = new Int32Array(nNodes + 1), stopsOf = new Int32Array(nStops);
+  for (let s = 0; s < nStops; s++) own[nodeOf[s] + 1]++;
+  for (let n = 0; n < nNodes; n++) own[n + 1] += own[n];
+  for (let s = 0, at = own.slice(0, nNodes); s < nStops; s++) stopsOf[at[nodeOf[s]]++] = s;
+  g = { nodeOf, nNodes, start, prev, sec, own, stopsOf, nPat: net.nPat };
   GRAPHS.set(net.fpTo, g);
   return g;
 }
 
+// jedny meze na síť: RAPTOR i Trip-Based se ptají na tytéž cíle a dřív si je počítal každý sám
+const BOUNDS = new WeakMap();
 export function makeBounds(net) {
+  let b = BOUNDS.get(net);
+  if (!b) BOUNDS.set(net, (b = boundsOf(net)));
+  return b;
+}
+function boundsOf(net) {
   const g = graphOf(net);
-  const { nodeOf, nNodes, start, prev, sec } = g;
+  const { nodeOf, nNodes, start, prev, sec, own, stopsOf } = g;
   // zpožděné spoje (vzory navíc oproti základní síti) mohou zpoždění dohánět: jejich hrany se přidají
   const extra = new Map();
   if (net.nPat > g.nPat) {
@@ -66,12 +78,23 @@ export function makeBounds(net) {
     for (let i = 0; i < list.length; i += 3) (extra.get(list[i + 1]) ?? extra.set(list[i + 1], []).get(list[i + 1])).push(list[i], list[i + 2]);
   }
   const cache = new Map();
-  // Dijkstra od cílů proti směru jízdy; egress = chůze z cílové zastávky (s)
-  return function bound(dsts, egress) {
+  // Dijkstra od cílů proti směru jízdy; egress = chůze z cílové zastávky (s).
+  // far = dál než tolik s od cíle přesnou mez nikdo nepotřebuje (hledání má dojet do určité doby): výpočet tam skončí a vzdálenější
+  // místa dostanou „aspoň tolik“, což je pořád platná dolní mez. Bude-li později potřeba dál, pokračuje se, kde se skončilo.
+  return function bound(dsts, egress, far = INF) {
     const key = egress ? `${dsts.join()}|${[...egress]}` : dsts.join();
-    let out = cache.get(key);
-    if (out) return out;
-    const dist = new Int32Array(nNodes).fill(INF);
+    let entry = cache.get(key);
+    if (!entry) {
+      if (cache.size > 24) cache.delete(cache.keys().next().value);
+      cache.set(key, (entry = search(dsts, egress)));
+    }
+    entry.extend(far);
+    return entry.out;
+  };
+  function search(dsts, egress) {
+    const dist = new Int32Array(nNodes).fill(INF), done = new Uint8Array(nNodes);
+    const out = new Int32Array(net.nStops);
+    let reached = -1; // všechno do téhle vzdálenosti už je přesně
     const heapD = [], heapN = [];
     const push = (d, n) => {
       let i = heapD.length;
@@ -84,7 +107,9 @@ export function makeBounds(net) {
     };
     const relax = (n, d) => { if (d < dist[n]) { dist[n] = d; push(d, n); } };
     for (const x of dsts) relax(nodeOf[x], egress?.get(x) ?? 0);
-    while (heapD.length) {
+    const extend = (far) => {
+    if (far <= reached) return;
+    while (heapD.length && heapD[0] <= far) {
       const d = heapD[0], n = heapN[0], lastD = heapD.pop(), lastN = heapN.pop(), size = heapD.length;
       if (size) {
         let i = 0;
@@ -97,15 +122,17 @@ export function makeBounds(net) {
         }
         heapD[i] = lastD; heapN[i] = lastN;
       }
-      if (d > dist[n]) continue;
+      if (d > dist[n] || done[n]) continue;
+      done[n] = 1;
+      for (let i = own[n]; i < own[n + 1]; i++) out[stopsOf[i]] = d;
       for (let e = start[n]; e < start[n + 1]; e++) relax(prev[e], d + sec[e]);
       const more = extra.get(n);
       if (more) for (let i = 0; i < more.length; i += 2) relax(more[i], d + more[i + 1]);
     }
-    out = new Int32Array(net.nStops);
-    for (let s = 0; s < net.nStops; s++) out[s] = dist[nodeOf[s]];
-    if (cache.size > 24) cache.clear();
-    cache.set(key, out);
-    return out;
-  };
+    reached = heapD.length ? heapD[0] - 1 : INF; // nejbližší nehotové místo: dřív už nic není
+    const rest = heapD.length ? heapD[0] : INF;
+    for (let s = 0; s < net.nStops; s++) if (!done[nodeOf[s]]) out[s] = rest;
+    };
+    return { out, extend };
+  }
 }

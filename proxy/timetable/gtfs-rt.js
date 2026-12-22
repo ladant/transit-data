@@ -20,6 +20,7 @@ class Reader {
       const c = this.b[this.p++];
       if (s < 32) x |= (c & 0x7f) << s;
       if (c < 0x80) break;
+      if (c === undefined) throw new Error('protobuf: useknutá data'); // jinak nekonečná smyčka a stojí celý server
       s += 7;
     }
     return x >>> 0;
@@ -32,6 +33,7 @@ class Reader {
       const c = this.b[this.p++];
       x += (c & 0x7f) * m;
       if (c < 0x80) break;
+      if (c === undefined) throw new Error('protobuf: useknutá data');
       m *= 128;
     }
     return x;

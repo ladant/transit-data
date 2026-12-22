@@ -4,7 +4,7 @@
 //  - čekání na přípoj (transfers.txt s max_waiting_time > 0, PID a JMK): navazující spoj na přípoj musí počkat,
 //    když přijede nejvýš o tolik sekund později
 // Výsledek: meta.operators [[název, web]], meta.routeOp (podle linky) a extras/<koš>.json:
-//   { idSpoje: { o?: dopravce spoje, c?: [[dalšíSpoj, dny, musíVystoupit?]], w?: [[zastávka, naKterýČeká, s, dny]], h?: [[zastávka, kdoNaNějČeká, s, dny]] } }
+//   { idSpoje: { o?: dopravce spoje, a?: nízkopodlažní vůz jinak než u většiny linky (meta.routeWc), c?: [[dalšíSpoj, dny, musíVystoupit?]], w?: [[zastávka, naKterýČeká, s, dny]], h?: [[zastávka, kdoNaNějČeká, s, dny]] } }
 import { TRIP_BUCKETS, bucketOf } from '../proxy/timetable/buckets.js';
 
 const CONTINUE_MAX_S = 15 * 60; // delší pauza na konečné už není „zůstanu sedět“
@@ -17,6 +17,7 @@ export function createExtras(table) {
   const routeOp = [];
   const tripOp = new Map();
   const blocks = new Map(); // blok -> [ID spoje ve zdroji]
+  const access = new Map(); // spoj -> nízkopodlažní vůz: 1 ano, 2 ne (trips.wheelchair_accessible; co zdroj neříká, tu není)
   const waits = []; // [čekanýSpoj, jehoZastávka, čekajícíSpoj, jehoZastávka, s]
   const mustAlight = new Set(); // „a>b“: transfer_type 5 = na konečné se vystupuje
   const operator = (name, url) => {
@@ -45,8 +46,9 @@ export function createExtras(table) {
         const a = agencies.get(r.agency_id) ?? only;
         routeOp[ri] = own ? (own.length === 1 ? own[0][1] : null) : operator(a?.agency_name, a?.agency_url);
       }
-      for (const t of table(files['trips.txt'], ['trip_id', 'route_id', 'block_id', 'sub_agency_id'])) {
+      for (const t of table(files['trips.txt'], ['trip_id', 'route_id', 'block_id', 'sub_agency_id', 'wheelchair_accessible'])) {
         if (!trips.has(t.trip_id)) continue;
+        if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') access.set(prefix + t.trip_id, Number(t.wheelchair_accessible));
         const own = subs.get(t.route_id);
         if (own && own.length > 1) {
           const op = own.find(([sub]) => sub === t.sub_agency_id)?.[1];
@@ -76,6 +78,21 @@ export function createExtras(table) {
 
       // vlak sloučený s celostátním spojem bere dopravce z celostátního řádu, ne od PID
       for (const [id, op] of tripOp) if (record(id)) entry(id).o = op;
+
+      // nízkopodlažní vůz: většinová hodnota linky do meta.routeWc, u spojů jen odchylky (statisíce stejných údajů by server držel v paměti)
+      // vlak PID žije dál pod ID celostátního spoje, který údaj nemá: převezme ho
+      for (const [id, v] of [...access]) for (const [other] of links?.trains?.[id] ?? []) if (!access.has(other)) access.set(other, v);
+      const byRoute = new Map();
+      for (const bucket of tripsOut) for (const id of Object.keys(bucket)) {
+        const v = access.get(id) ?? 0, r = record(id)[0], e = byRoute.get(r) ?? byRoute.set(r, [[], [], []]).get(r);
+        e[v].push(id);
+      }
+      const routeWc = [];
+      for (const [r, lists] of byRoute) {
+        const top = lists.reduce((best, l, v) => (l.length > lists[best].length ? v : best), 0);
+        routeWc[r] = top;
+        lists.forEach((l, v) => { if (v !== top) for (const id of l) entry(id).a = v; });
+      }
 
       for (const members of blocks.values()) {
         if (members.length < 2) continue;
@@ -109,7 +126,7 @@ export function createExtras(table) {
           }
         }
       }
-      return { operators, routeOp: Array.from(routeOp, (x) => x ?? null), trips: extras };
+      return { operators, routeOp: Array.from(routeOp, (x) => x ?? null), ...(access.size ? { routeWc: Array.from(routeWc, (x) => x ?? 0) } : {}), trips: extras };
     },
   };
 }

@@ -102,9 +102,12 @@ export function metersBetween(a, b) {
 }
 
 // Kostra jízdy: plánované časy (ms), stání a jízdní doby úseků.
-function frame(trip, stopId, scheduled) {
+// name = jméno zastávky z hledání: vlaky z hledání nesou ID zastávek z jízdního řádu vlaků, kdežto osa spoje u vlaků z PID má ID z PID
+// (jedna stanice, dvě ID); když ID nesedí, hledá se podle jména
+function frame(trip, stopId, scheduled, name = null) {
   const stops = trip?.stops ?? [];
-  const mine = stops.findIndex((s) => s.id === stopId);
+  let mine = stops.findIndex((s) => s.id === stopId);
+  if (mine < 0 && name) mine = stops.findIndex((s) => s.name === name);
   if (mine < 0 || !scheduled) return null;
   const base = Date.parse(scheduled) - stops[mine].dep * 1000;
   const arr = stops.map((s) => base + (s.arr ?? s.dep) * 1000);
@@ -401,10 +404,10 @@ function exitOf(f, want, p) {
  *   phone  poloha telefonu { lat, lon, acc (m), at (ms) } nebo null – jen v aplikaci při sledované jízdě
  */
 export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = null } = {}) {
-  const f = frame(trip, ride.stopId, ride.scheduled);
+  const f = frame(trip, ride.stopId, ride.scheduled, ride.name);
   if (!f) return null;
   const n = f.stops.length;
-  const exitWant = ride.exit ? f.stops.findIndex((s, i) => i > f.mine && (s.seq === ride.exit.seq || s.id === ride.exit.id)) : -1;
+  const exitWant = ride.exit ? f.stops.findIndex((s, i) => i > f.mine && (s.seq === ride.exit.seq || s.id === ride.exit.id || (ride.exit.name && s.name === ride.exit.name))) : -1;
   const veh = observe(trip, f, now);
   // náhradní výstup za zrušený se vybere jednou (dokud se zrušené zastávky nezmění), ne s každým pohybem vozu
   const cutKey = `${exitWant}|${f.stops.map((s, i) => (s.skipped ? i : '')).filter((x) => x !== '').join(',')}`;

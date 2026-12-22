@@ -1,10 +1,10 @@
 // Hledání spojení nad balíkem: odjezd od / příjezd do, minimální přestup, nejvýš přestupů, živá zpoždění.
 // Výsledek je vždy „těsný“: nejdřívější příjezd a k němu nejpozdější odjezd (u příjezdu: nejpozdější odjezd a k němu
 // nejdřívější příjezd), ať se zbytečně nečeká na prvním přestupu. Proto se hledá i pozpátku (zrcadlená síť).
-import { INF, DAY, mirrorNet, transferNeed, OUTSIDE_BUFFER } from './net.js';
+import { INF, DAY, mirrorNet, transferNeed, OUTSIDE_BUFFER, nodeWalks, stepFree } from './net.js';
 import { distM, walkSecs } from './transfer.js';
 import { patchNet, mirrorChanges, schedule, tripPattern } from './live.js';
-import { makeRaptor } from './raptor.js';
+import { makeRaptor, makeScratch } from './raptor.js';
 import { makeBounds } from './bound.js';
 import { hiddenLineKey } from '../../web/src/core.js';
 
@@ -17,10 +17,18 @@ const BOARD_SLACK = 5 * 60; // o kolik dřív stojí za to vyrazit, aby se do t�
 const BOARD_STOPS = 4; // jak daleko zpátky po trase se nástup zkouší
 const ROAD = ['bus', 'tram']; // jízdy po silnici: zdržení v provozu, nejisté přípoje; autobus váží dvojnásob
 const SAFER_EARLIER = 45 * 60; // o kolik dřív než nejrychlejší se jistější varianta ještě hledá
+const DERIVED_IDLE = 20; // po kolika nových zpožděních bez dotazu se zahodí plánovač zvláštní volby
 const FEWER_SLACK = 30 * 60; // o kolik později smí dojet varianta s méně přestupy, aby stála za nabídnutí
 // Za přestup navíc musí spojení ušetřit aspoň tolik (vyrazit později nebo dojet dřív), jinak se nenabídne: k letišti
 // vycházely tři přestupy kvůli 2 minutám (zkouška 14. 12.)
 const CHANGE_COST = 5 * 60;
+// Jistější přestup: k cestě s rezervou na přestup pod TIGHT_SPARE se hledá cesta, která dojede nanejvýš o SAFER_LATE později
+// a má o SAFER_GAIN víc rezervy, i když vyráží dřív (20. 12.: Viktoria Žižkov → Bulovka, tram 9 + 3 s přestupem 2 min byla jediná,
+// protože vyráží později a dojede stejně; tram 26 + 3 s přestupem 8 min ji „přebíjela“ jen odjezdem a nenabídla se)
+const TIGHT_SPARE = 3 * 60; // s rezervy nad požadovaný čas na přestup, pod to se hledá jistější
+const SAFER_GAIN = 4 * 60; // o kolik víc rezervy musí jistější mít
+const SAFER_LATE = 2 * 60; // o kolik později smí dojet
+const SAFER_BEFORE = 25 * 60; // o kolik dřív než těsná cesta smí vyrazit
 const cheaper = (a, b) => a.transfers < b.transfers && a.legs.some((l) => l.type === 'ride')
   && Math.max(0, b.depart - a.depart) + Math.max(0, a.arrive - b.arrive) <= (b.transfers - a.transfers) * CHANGE_COST;
 
@@ -29,9 +37,10 @@ const pad = (base, extra = 0) => Math.max(0, base + extra);
 
 export function makePlanner(net, { maxRounds = 8 } = {}) {
   let changes = [], live = net, mirrored = null;
-  let fwd = makeRaptor(net, maxRounds), bwd = null;
+  const derived = new Map(); // volba -> { planner, changes, idle }: plánovač nad upravenou sítí (jen v uzlu, bezbariérově)
+  const scratch = makeScratch(net.nStops, maxRounds); // pracovní pole sdílí oba směry a přežijí nová zpoždění
+  let fwd = makeRaptor(net, maxRounds, scratch), bwd = null;
   const fast = new Map(); // den okna -> Trip-Based nad předpočítanými přestupy (tb.js); bez něj hledá RAPTOR
-  let bounds = null;
   // engine = makeTripBased(net, přestupy) z tb.js (plánovač ho neimportuje, ať se nezvětší balík pro telefon)
   function setFast(engine) {
     engine.setLive(changes);
@@ -47,45 +56,88 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     windows.clear();
     changes = list ?? [];
     live = changes.length ? patchNet(net, changes) : net;
-    fwd = makeRaptor(live, maxRounds);
+    fwd = makeRaptor(live, maxRounds, scratch);
     bwd = null;
-    bounds = null;
     for (const engine of fast.values()) engine.setLive(changes);
+    for (const [k, d] of derived) if (++d.idle > DERIVED_IDLE) derived.delete(k);
   }
+  // Plánovač nad upravenou sítí (volby v nastavení, které má málokdo): vzniká až při prvním použití, bez Trip-Based (ten počítá
+  // s běžnými přesuny). Zpoždění dostane, až když se ho někdo zeptá, a po delší době bez dotazu se zahodí – na serveru by
+  // jinak kvůli jedinému dotazu zůstala v paměti další síť a s každým zpožděním se přepočítávala.
+  function variant(name, make) {
+    let d = derived.get(name);
+    if (!d) derived.set(name, (d = { planner: makePlanner(make(net), { maxRounds }), changes: null, idle: 0 }));
+    if (d.changes !== changes) { d.planner.setLive(changes); d.changes = changes; }
+    d.idle = 0;
+    return d.planner;
+  }
+  const node = () => variant('node', nodeWalks); // chůze jen v rámci uzlu
+  const accessible = () => variant('wc', stepFree); // bez schodů: nízkopodlažní spoje a přístupné stanice
   // zrcadlená síť vzniká až při prvním použití (u celé Belgie trvá pár sekund), pak se jen přidávají zpoždění
   function backward() {
     if (!bwd) {
       mirrored ??= mirrorNet(net);
-      bwd = makeRaptor(changes.length ? patchNet(mirrored, mirrorChanges(net, mirrored, changes)) : mirrored, maxRounds);
+      bwd = makeRaptor(changes.length ? patchNet(mirrored, mirrorChanges(net, mirrored, changes)) : mirrored, maxRounds, scratch);
     }
     return bwd;
   }
   // den a čas do tvaru 0 <= t < 24 h; offset = o kolik sekund je posunutý den
   const norm = (d, t) => { const k = Math.floor(t / DAY); return { d: d + k, t: t - k * DAY, offset: k * DAY }; };
   // Skryté v aplikaci: druhy dopravy (kinds) a linky (klíče „rozsah:číslo“ jako v nastavení, i starší „be:číslo“).
+  const skips = new Map(); // volba -> pole po linkách (v jednom dotazu se ptá desítkykrát)
   function skipOf(exclude) {
-    const kinds = new Set(exclude?.kinds), lines = new Set(exclude?.lines);
-    if (!kinds.size && !lines.size) return null;
+    if (!exclude?.kinds?.length && !exclude?.lines?.length) return null;
+    const id = `${exclude.kinds ?? ''}|${exclude.lines ?? ''}`;
+    let out = skips.get(id);
+    if (!out) { if (skips.size > 40) skips.clear(); skips.set(id, (out = skipNow(exclude))); }
+    return out;
+  }
+  function skipNow(exclude) {
+    const kinds = new Set(exclude.kinds), lines = new Set(exclude.lines);
     return Uint8Array.from(net.lines, (l) => (kinds.has(l.kind) || lines.has(hiddenLineKey(l.scope, l.name)) || lines.has(hiddenLineKey(l.scope.split(':')[0], l.name)) ? 1 : 0));
   }
-  // Dá se z `from` vyrazit v čase t a být v `to` nejpozději v `deadline`? (s od půlnoci dne q.day). Rychlá odpověď přes
-  // Trip-Based, null = nevím (není předpočet nebo jiné nastavení) – volající pak použije latestDeparture.
+  // Trip-Based pro den a nastavení dotazu (180 = TB_MIN_CHANGE v tb.js: s jinou rezervou na přestup ani s delší chůzí nepočítá); null = hledá jen RAPTOR
+  const engineOf = (opt, d) => (!opt.long && !opt.exact && !opt.extra && (opt.minChange ?? 0) === 180 ? fast.get(d) ?? null : null);
+  // Příjezd, který určitě jde stihnout s odjezdem v t (s od půlnoci dne day), nebo INF = nevím. Jen horní mez pro RAPTOR: ten hledá
+  // přesně, ale díky ní neprochází místa, odkud už se dřív dojet nedá (6–20× méně práce, výsledek stejný).
+  function knownArrival(from, to, day, t, opt, before = 0, until = INF - 1) {
+    const n = norm(day, t), engine = engineOf(opt, n.d);
+    if (!engine) return INF;
+    const a = engine.earliest(from, to, n.t, { maxRides: opt.maxRides, skip: opt.skip, access: opt.access, first: before, until: until - n.offset, lb: makeBounds(live)(to, null, until < INF - 1 ? until - t + 1 : INF) });
+    return a >= INF ? INF : n.offset + a;
+  }
+  // Dá se z `from` vyrazit v čase t a být v `to` nejpozději v `deadline`? (s od půlnoci dne q.day)
   function reachable(q, from, to, t, deadline, maxRides) {
-    const n = norm(q.day, t), engine = !q.long && !q.extra && (q.minChange ?? 0) === 180 ? fast.get(n.d) : null;
-    if (!engine) { // bez Trip-Based (telefon): jeden dopředný běh RAPTORu odpoví přesně a stojí zlomek zpětného hledání nejpozdějšího odjezdu
-      const r = fwd(from, to, n.d, n.t, false, { minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, maxRides, skip: skipOf(q.exclude), access: q.access });
-      return r.arrival < INF && n.offset + r.arrival <= deadline;
-    }
-    bounds ??= makeBounds(live);
-    const found = engine.profile(from, to, n.t, n.t + 3600, { maxRides, skip: skipOf(q.exclude), access: q.access, lb: bounds(to, null) });
-    return found.some((r) => n.offset + r.arrive <= deadline);
+    const opt = { minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, exact: q.exact, maxRides, skip: skipOf(q.exclude), access: q.access };
+    if (knownArrival(from, to, q.day, t, opt, 0, deadline) <= deadline) return true;
+    const n = norm(q.day, t);
+    if (engineOf(opt, n.d)) return false;
+    // bez Trip-Based (telefon): jeden dopředný běh RAPTORu odpoví přesně a stojí zlomek zpětného hledání nejpozdějšího odjezdu
+    return n.offset + fwd(from, to, n.d, n.t, false, { ...opt, cap: deadline - n.offset }).arrival <= deadline;
   }
   // nejpozdější odjezd (s od půlnoci dne d), abych byl v cíli nejpozději v `until`; null = nejde
-  function latestDeparture(from, to, d, until, opt) {
+  // notBefore = dřívější odjezd volajícího nezajímá (vrátí se null)
+  function latestDeparture(from, to, d, until, opt, notBefore = null) {
     const n = norm(d, until);
     // zpětně jsou startovní zastávky cílem: chůze k nim se přičítá na konci
-    const r = backward()(to, from, net.days - n.d, DAY - n.t, false, { ...opt, access: null, egress: opt.access });
-    return r.arrival >= INF ? null : n.offset + DAY - r.arrival;
+    const back = (cap) => backward()(to, from, net.days - n.d, DAY - n.t, false, { ...opt, access: null, egress: opt.access, cap }).arrival;
+    const capOf = (t) => n.offset + DAY - t;
+    if (notBefore !== null) { const a = back(capOf(notBefore)); return a > capOf(notBefore) ? null : n.offset + DAY - a; }
+    // nejdřív odhad: s jakým odjezdem to určitě jde (čím dál dřív, dokud Trip-Based neřekne ano); hledá se pak jen mezi ním a cílem
+    if (engineOf(opt, n.d)) {
+      const lb = makeBounds(live)(to, null);
+      let ride = INF;
+      for (const s of from) ride = Math.min(ride, lb[s] + (opt.access?.get(s) ?? 0));
+      if (ride < INF) for (let spare = 600; spare <= 4 * 3600; spare *= 2.4) {
+        const t = Math.floor(until - 1.3 * ride - spare);
+        if (knownArrival(from, to, d, t, opt, 0, until) > until) continue;
+        const a = back(capOf(t));
+        if (a <= capOf(t)) return n.offset + DAY - a;
+        break;
+      }
+    }
+    const a = back(INF - 1);
+    return a >= INF ? null : n.offset + DAY - a;
   }
 
   const change = (stop, fallback) => net.stopChange?.[stop] || fallback;
@@ -104,27 +156,31 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   // minChange v s, maxTransfers = nejvýš přestupů, exclude = { kinds, lines } skryté, fromRide = v `time` vystupuju
   // z jízdy (i první nástup potřebuje minChange). Vrací null (nic nejede) nebo { depart, arrive, transfers, legs }.
   function search(q) {
-    const key = JSON.stringify([q.from, q.to, q.day, q.time, q.arriveBy, q.minChange, q.extra, q.maxTransfers, q.exclude, q.fromRide, q.lucky, q.long, q.access && [...q.access]]);
+    const key = JSON.stringify([q.from, q.to, q.day, q.time, q.arriveBy, q.minChange, q.extra, q.maxTransfers, q.exclude, q.fromRide, q.lucky, q.long, q.exact, q.access && [...q.access], q.notBefore]);
     if (memo.has(key)) return memo.get(key);
     const found = searchNow(q);
     if (memo.size > 500) memo.clear();
     memo.set(key, found);
     return found;
   }
-  function searchNow({ from, to, day, time, arriveBy = false, minChange = 0, extra = 0, maxTransfers = maxRounds - 1, exclude = null, fromRide = false, lucky = 0, long = false, access = null }) {
-    const opt = { minChange, extra, long, maxRides: maxTransfers + 1, skip: skipOf(exclude), access };
+  function searchNow({ from, to, day, time, arriveBy = false, minChange = 0, extra = 0, maxTransfers = maxRounds - 1, exclude = null, fromRide = false, lucky = 0, long = false, exact = false, access = null, notBefore = null }) {
+    // notBefore (jen u příjezdu do): dřívější odjezd volající stejně zahodí, tak se ani nehledá
+    const opt = { minChange, extra, long, exact, maxRides: maxTransfers + 1, skip: skipOf(exclude), access };
     let until = time;
     if (!arriveBy) {
       const n = norm(day, time);
-      const first = fwd(from, to, n.d, n.t, false, { ...opt, fromRide });
-      if (first.arrival >= INF) return null;
-      until = n.offset + first.arrival;
+      const known = knownArrival(from, to, day, time, opt, fromRide ? pad(change(from[0], minChange), extra) : 0) - n.offset;
+      let first = known < INF / 2 ? fwd(from, to, n.d, n.t, false, { ...opt, fromRide, cap: known }).arrival : INF;
+      if (first > known || first >= INF) first = fwd(from, to, n.d, n.t, false, { ...opt, fromRide }).arrival;
+      if (first >= INF) return null;
+      until = n.offset + first;
     }
-    let start = latestDeparture(from, to, day, until, opt);
+    let start = latestDeparture(from, to, day, until, opt, arriveBy ? notBefore : time); // odjezd v `time` určitě jde, dřív ne
     if (!arriveBy) start = Math.max(time, (start ?? time) - (fromRide ? pad(change(from[0], minChange), extra) : 0));
     if (start === null) return null;
     const n = norm(day, start);
-    const r = fwd(from, to, n.d, n.t, true, { ...opt, fromRide });
+    let r = fwd(from, to, n.d, n.t, true, { ...opt, fromRide, cap: until - n.offset });
+    if (!arriveBy && r.arrival > until - n.offset) r = fwd(from, to, n.d, n.t, true, { ...opt, fromRide }); // zpětně a dopředně se můžou o přestup lišit
     if (r.arrival >= INF || (arriveBy && n.offset + r.arrival > time)) return null;
 
     return shape(r.legs, n.offset, start, n.offset + r.arrival, { minChange, extra, lucky, access });
@@ -199,10 +255,10 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   const CHUNK = 2400, CHUNK_MIN = 900, CHUNK_MAX = 6 * 3600, HORIZON = 30 * 3600;
   // další okno podle toho, jak hustě zatím spojení vycházejí (nic nenalezeno = dvojnásobek)
   const nextLen = (len, found, done) => Math.min(CHUNK_MAX, Math.max(CHUNK_MIN, found ? Math.ceil((done / found) * 5) : len * 2));
-  const optOf = (q, exclude) => ({ minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, maxRides: (q.maxTransfers ?? maxRounds - 1) + 1, skip: skipOf(exclude), access: q.access });
+  const optOf = (q, exclude) => ({ minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, exact: q.exact, maxRides: (q.maxTransfers ?? maxRounds - 1) + 1, skip: skipOf(exclude), access: q.access });
   // until = zajímají jen cesty s příjezdem nejpozději tehdy (hledání pak většinu sítě vůbec neprojde)
   function between(q, t0, t1, exclude = q.exclude, until = null) {
-    const id = JSON.stringify([q.from, q.to, q.day, t0, t1, q.minChange, q.extra, q.lucky, q.long, q.maxTransfers, exclude, until, q.access && [...q.access]]);
+    const id = JSON.stringify([q.from, q.to, q.day, t0, t1, q.minChange, q.extra, q.lucky, q.long, q.exact, q.maxTransfers, exclude, until, q.access && [...q.access]]);
     let list = windows.get(id);
     if (!list) {
       list = scan(q, t0, t1, exclude, until);
@@ -216,8 +272,8 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     const opt = { ...optOf(q, exclude), ...(until === null ? {} : { until: until - n.offset }) };
     // Trip-Based: jen s výchozí rezervou na přestup a bez delší chůze, jinak RAPTOR. Skryté druhy a linky jdou přes stejné
     // přestupy (v pokusech se nic neztratilo: bez autobusu 0 z 58 spojení, po kolejích 0 z 50).
-    const engine = !opt.long && !opt.extra && opt.minChange === 180 ? fast.get(n.d) : null; // 180 = TB_MIN_CHANGE (tb.js)
-    const raw = engine ? engine.profile(q.from, q.to, n.t, n.t + (t1 - t0), { ...opt, lb: (bounds ??= makeBounds(live))(q.to, null) })
+    const engine = engineOf(opt, n.d);
+    const raw = engine ? engine.profile(q.from, q.to, n.t, n.t + (t1 - t0), { ...opt, lb: makeBounds(live)(q.to, null, until === null ? INF : until - t0 + 1) })
       : fwd.profile(q.from, q.to, n.d, n.t, n.t + (t1 - t0), opt);
     return raw.map((r) => {
       const i = r.legs.findIndex((l) => l.type === 'ride');
@@ -258,7 +314,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let main = [];
     const end = latestDeparture(q.from, q.to, q.day, until, optOf(q, q.exclude));
     for (let t = end, len = CHUNK; end !== null && main.length < count && t > end - HORIZON && !enough(main, start, budget);) {
-      all.push(...between(q, t - len + 1, t).filter((c) => c.arrive <= until));
+      all.push(...between(q, t - len + 1, t, q.exclude, until));
       main = fastest(all);
       t -= len;
       len = nextLen(len, main.length, end - t);
@@ -268,6 +324,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
 
   // Ze stejných spojů se dá často přestoupit na víc místech a algoritmus bere první, které časově vyjde (vystup na
   // Divadle pod Palmovkou a dojdi na Palmovku). Přestoupí se tam, kde se jde nejméně; stejně dlouho = víc času.
+  const MIN_GAIN = 60, COMFORT_SPARE = 120, MAX_WAIT = 15 * 60; // s: o kolik víc rezervy stojí za přesun, jaká rezerva stačí a nejdéle se čeká
   function lessWalking(c, q) {
     const at = c.legs.map((l, i) => (l.type === 'ride' ? i : -1)).filter((i) => i >= 0);
     if (at.length < 2) return c;
@@ -278,7 +335,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
       const pa = schedule(net, a.tripIndex), pb = schedule(net, b.tripIndex);
       const walkOf = (x, y) => (x === y ? 0 : walkSec(x, y) || null);
       let best = { w: walkOf(a.to, b.from) ?? DEFAULT_WALK, spare: b.dep - a.arr, i: a.toPos, j: b.fromPos };
-      const was = best.w;
+      const was = best.w, cands = [];
       for (let i = a.fromPos + 1; i < endA; i++) {
         if (!(live.patFlags[psA + i] & 2)) continue;
         const x = live.patStops[psA + i], arr = a.arr + late(pa.arr[i], pa.arr[a.toPos]);
@@ -288,10 +345,19 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
           if (w === null || w > best.w) continue;
           const spare = b.dep + late(pb.dep[j], pb.dep[b.fromPos]) - arr;
           const needed = pad(x === y ? change(x, q.minChange) : transferNeed(net, x, y, w, q.minChange), q.extra);
+          if (spare >= needed) cands.push({ w, spare, needed, i, j });
           if (spare >= needed && (w < best.w || spare > best.spare)) best = { w, spare, i, j };
         }
       }
       if (best.w > was - 30) best = { i: a.toPos, j: b.fromPos }; // kvůli pár metrům se nemění
+      // Přestup co nejdřív (20. 12., tramvaj 10 → 16: na Orionce 2 min, ačkoli spoje spolu jedou po stejné trati): neproběhla-li výše úprava kvůli chůzi,
+      // vystoupí se na PRVNÍM společném místě, kde to jde bez větší chůze, a čeká se tam. Cílový spoj je tentýž, příjezd se nemění, jen je rezerva největší
+      // (zpoždění první linky se vstřebá) a první linka jede kratší. Platí pro všechny přestupy, ne jen těsné; aspoň o minutu víc rezervy a nejvýš 15 min čekání.
+      if (best.i === a.toPos && best.j === b.fromPos) {
+        const now = b.dep - a.arr;
+        const ok = cands.filter((x) => x.w <= was && x.i < a.toPos && x.spare >= x.needed + COMFORT_SPARE && x.spare <= MAX_WAIT && x.spare >= now + MIN_GAIN).sort((p, r) => p.i - r.i || p.w - r.w || r.spare - p.spare)[0];
+        if (ok) best = ok;
+      }
       a.arr += late(pa.arr[best.i], pa.arr[a.toPos]);
       a.toPos = best.i; a.to = live.patStops[psA + best.i]; a.arrDelay = late(a.arr, pa.arr[best.i]);
       b.dep += late(pb.dep[best.j], pb.dep[b.fromPos]);
@@ -324,13 +390,8 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
       const stop = live.patStops[ps + pos], dep = train.dep - late(planned.dep[train.fromPos], planned.dep[pos]);
       // levná kontrola: vyplatí se to vůbec hledat? (dá se tam dojet dost brzy a nevyrazit o moc dřív?)
       const earliest = Math.max(c.depart - BOARD_SLACK, q.arriveBy ? -Infinity : q.time);
-      const quick = reachable(q, q.from, station(stop), earliest, dep - OUTSIDE_BUFFER, i);
-      if (quick === false) continue;
-      if (quick === null) {
-        const lat = latestDeparture(q.from, station(stop), q.day, dep - OUTSIDE_BUFFER, { minChange: q.minChange ?? 0, extra: q.extra ?? 0, long: q.long, maxRides: i, skip: skipOf(q.exclude), access: q.access });
-        if (lat === null || lat < c.depart - BOARD_SLACK || (!q.arriveBy && lat < q.time)) continue;
-      }
-      const v = search({ ...q, to: station(stop), time: dep - OUTSIDE_BUFFER, arriveBy: true, maxTransfers: i - 1 });
+      if (!reachable(q, q.from, station(stop), earliest, dep - OUTSIDE_BUFFER, i)) continue;
+      const v = search({ ...q, to: station(stop), time: dep - OUTSIDE_BUFFER, arriveBy: true, maxTransfers: i - 1, notBefore: earliest });
       if (!v || v.depart < c.depart - BOARD_SLACK || (!q.arriveBy && v.depart < q.time) || road(v) > before) continue;
       const head = [...v.legs], last = head.filter((l) => l.type === 'ride').at(-1);
       if (!last || head.some((l) => l.tripIndex === train.tripIndex) || last.arr + need(last, { from: stop }, q) > dep) continue;
@@ -346,7 +407,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   // Celá cesta pěšky, když je to kousek a nevyjde o moc hůř než jet (nejbližší dvojice zastávek; q.walkM = metry po
   // chodnících mezi místy, když je služba zná – přes řeku nebo koleje se pak nenabídne)
   function walkOnly(q, list) {
-    if (!net.lat || list.some((c) => c.legs.every((l) => l.type === 'walk'))) return null;
+    if (q.exact || !net.lat || list.some((c) => c.legs.every((l) => l.type === 'walk'))) return null;
     let from = -1, to = -1, m = Infinity, best = Infinity;
     for (const a of q.from) for (const b of q.to) {
       const d = distM({ lat: net.lat[a], lon: net.lon[a] }, { lat: net.lat[b], lon: net.lon[b] });
@@ -403,13 +464,46 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     // už spočítané (pro každý počet jízd zvlášť), žádné další hledání není potřeba.
     const most = Math.max(0, ...main.map((c) => c.transfers));
     if (most >= 1) found.push(...all.filter((c) => c.transfers < most && (!bounded || c.arrive <= q.time) && (!back || !shown.length || c.arrive <= edge) && main.some((m) => cheaper(c, m))));
-    const moved = variants ? found.map((c) => boardEarlier(q, c)) : found;
+    // Jistější přestup: těsné cesty z `main` dostanou k sobě variantu s větší rezervou (vyrazí dřív, dojede stejně); není „přebita“
+    const safer = new WeakSet();
+    if (variants) {
+      const tight = main.filter((c) => spareOf(c, q) < TIGHT_SPARE);
+      if (tight.length) {
+        const hi = Math.max(...tight.map((c) => c.depart)) + 5 * 60;
+        const roomy = { ...q, extra: (q.extra ?? 0) + SAFER_GAIN };
+        // těsné cesty, které jedou blízko sebe, mají společné okno; vzdálené každá svoje (jedno okno přes půl dne s příjezdem podle té
+        // poslední bylo nejdražší částí celého hledání)
+        const groups = [];
+        for (const c of [...tight].sort((a, b) => a.depart - b.depart)) { const g = groups.at(-1); if (g && c.depart - g[0].depart < SAFER_BEFORE) g.push(c); else groups.push([c]); }
+        const listOf = new Map();
+        for (const g of groups) {
+          const latest = Math.max(...g.map((c) => c.arrive)) + SAFER_LATE;
+          // dřív než zadaný odjezd ne: na dotaz „od 16:30“ vycházel spoj v 16:22 (22. 12.)
+          const wide = { ...roomy, maxTransfers: Math.max(...g.map((c) => c.transfers)) }, lo = Math.max(q.arriveBy ? 0 : q.time, g[0].depart - SAFER_BEFORE), end = bounded ? Math.min(q.time, latest) : latest;
+          // nejdřív jedním během ověřit, že s větší rezervou se tam do té doby vůbec dá dojet (u delších cest většinou ne)
+          const list = reachable(wide, q.from, q.to, lo, end, wide.maxTransfers + 1) ? between(wide, lo, hi, q.exclude, end) : [];
+          for (const c of g) listOf.set(c, list);
+        }
+        for (const c of tight) {
+          const list = listOf.get(c);
+          const own = spareOf(c, q);
+          const v = list.filter((x) => x.arrive <= c.arrive + SAFER_LATE && x.depart >= c.depart - SAFER_BEFORE && x.transfers <= c.transfers && (!bounded || x.arrive <= q.time)
+            && key(x) !== key(c) && spareOf(x, q) >= own + SAFER_GAIN).sort((x, y) => spareOf(y, q) - spareOf(x, q) || y.depart - x.depart)[0];
+          if (!v) continue;
+          // požadavek na přestup (xfer.req) je podle původního dotazu, ne podle hledání s rezervou navíc
+          for (const l of v.legs) if (l.xfer) l.xfer.req = l.xfer.need + (q.extra ?? 0);
+          safer.add(v);
+          found.push(v);
+        }
+      }
+    }
+    const moved = variants ? found.map((c) => { const m = boardEarlier(q, c); if (safer.has(c)) safer.add(m); return m; }) : found;
     const out = [...shown], seen = new Set(shown.map(key));
     for (const c of moved) {
-      if (seen.has(key(c)) || out.some((o) => beats(o, c)) || [...moved, ...shown].some((o) => cheaper(o, c))) continue;
+      if (seen.has(key(c)) || (!safer.has(c) && (out.some((o) => beats(o, c)) || [...moved, ...shown].some((o) => cheaper(o, c))))) continue;
       seen.add(key(c));
       // nové se navzájem přebíjejí, už zobrazené zůstávají
-      for (let i = out.length - 1; i >= shown.length; i--) if (beats(c, out[i])) out.splice(i, 1);
+      for (let i = out.length - 1; i >= shown.length; i--) if (beats(c, out[i]) && !safer.has(out[i])) out.splice(i, 1);
       out.push(c);
     }
     if (!shown.length) { const w = walkOnly(q, out); if (w) out.push(w); }
@@ -449,7 +543,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     const ride = b.legs.find((l) => l.type === 'ride');
     if (!ride) return c;
     for (const time of [b.depart, b.depart - pad(change(ride.from, q.minChange ?? 0), q.extra ?? 0)]) {
-      const a = search({ ...q, to: stops, time, arriveBy: true });
+      const a = search({ ...q, to: stops, time, arriveBy: true, notBefore: c.depart + 1 });
       const v = a && join(q, a, b);
       if (v && !v.risky && v.depart > c.depart && v.arrive <= c.arrive && v.transfers <= c.transfers) return v;
     }
@@ -496,6 +590,16 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     return byNode.get(net.stopNode[stop]);
   }
   // čas potřebný na přestup z jízdy a na jízdu b (q = dotaz: minChange, extra)
+  // nejmenší rezerva (s) nad požadovaný čas na přestup přes všechny přestupy cesty; bez přestupu nekonečno
+  function spareOf(c, q) {
+    let m = Infinity, prev = null;
+    for (const l of c.legs) {
+      if (l.type !== 'ride') continue;
+      if (prev) m = Math.min(m, l.dep - prev.arr - need(prev, l, q));
+      prev = l;
+    }
+    return m;
+  }
   const need = (a, b, q) => pad(a.to === b.from ? change(a.to, q.minChange ?? 0) : transferNeed(net, a.to, b.from, walkSec(a.to, b.from) || DEFAULT_WALK, q.minChange ?? 0), q.extra ?? 0);
 
   // všechny přímé jízdy mezi stanicemi etapy v okolí jejího odjezdu (časy od půlnoci dne q.day)
@@ -587,5 +691,5 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     return { depart: legs[0].dep, arrive: legs.at(-1).arr, legs };
   }
 
-  return { search, first, connections, via, restore, alternatives, swap, setLive, setFast, get net() { return live; } };
+  return { search, first, connections, via, restore, alternatives, swap, setLive, setFast, node, accessible, get net() { return live; } };
 }

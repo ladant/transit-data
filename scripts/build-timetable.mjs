@@ -447,9 +447,9 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   if (enrich) console.log(`${region}: vlaky – ${Object.keys(links.trains).length} spojů PID sloučeno s celostátními, ${onlyOwn} zůstává samostatně (aspoň v některé dny)`);
   for (const n of nodes.values()) n.rows.sort((a, b) => a[2] - b[2]);
   if (detours) console.log(`${region}: odklony ${markDetours(tripsOut, nodes, stops, { routes, types: detours })} spojů`);
-  const { operators, routeOp, trips: extrasOut } = extras.finish({ tripsOut, services, stops, links });
+  const { operators, routeOp, routeWc, trips: extrasOut } = extras.finish({ tripsOut, services, stops, links });
   return {
-    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}) },
+    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}), ...(routeWc ? { routeWc } : {}) },
     extras: extrasOut,
     stops,
     nodes: new Map([...nodes].map(([id, n]) => [id, { stops: n.stops, trips: n.trips, rows: n.rows }])),

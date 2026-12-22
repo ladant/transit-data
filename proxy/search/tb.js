@@ -48,19 +48,33 @@ function makeView(net, d) {
 }
 
 // první spoj vzoru p, do kterého se na pozici j dá nastoupit od času tau (-1 = žádný)
+// Kde se spoje předbíhají, půlí se v seznamu seřazeném podle odjezdu z téhle pozice (vznikne při prvním dotazu, nová zpoždění ho zahodí).
 function makeFirst({ vStart, off, dep, flags, dirty }) {
-  return (p, j, tau) => {
+  const order = new Map();
+  // guess = spoj, který to nejspíš bude (podle řádu): když sedí, nepůlí se
+  const first = (p, j, tau, guess = -1) => {
+    if (guess >= 0 && !dirty[p] && dep[off[guess] + j] >= tau && (flags[off[guess] + j] & 1) && (guess === vStart[p] || dep[off[guess - 1] + j] < tau)) return guess;
     let lo = vStart[p], hi = vStart[p + 1];
     if (dirty[p]) {
-      let best = -1, at = INF;
-      for (let t = lo; t < hi; t++) { const x = dep[off[t] + j]; if (x >= tau && x < at && (flags[off[t] + j] & 1)) { best = t; at = x; } }
-      return best;
+      const key = p * 1024 + j; // vzor má nejvýš stovky zastavení
+      let list = order.get(key);
+      if (!list) {
+        const all = [];
+        for (let t = lo; t < hi; t++) if (flags[off[t] + j] & 1) all.push(t);
+        list = Int32Array.from(all.sort((a, b) => dep[off[a] + j] - dep[off[b] + j] || a - b));
+        order.set(key, list);
+      }
+      lo = 0; hi = list.length;
+      while (lo < hi) { const m = (lo + hi) >>> 1; if (dep[off[list[m]] + j] < tau) lo = m + 1; else hi = m; }
+      return lo < list.length ? list[lo] : -1;
     }
     const end = hi;
     while (lo < hi) { const m = (lo + hi) >>> 1; if (dep[off[m] + j] < tau) lo = m + 1; else hi = m; }
     while (lo < end && !(flags[off[lo] + j] & 1)) lo++;
     return lo < end ? lo : -1;
   };
+  first.reset = () => order.clear();
+  return first;
 }
 
 // Předpočet přestupů (desítky sekund až minuty, spouští se zvlášť: tb-build.js). Od konce spoje; přestup zůstane, jen
@@ -154,6 +168,7 @@ export function makeTripBased(net, transfers) {
   const late = new Uint8Array(nT), lateP = new Uint8Array(net.nPat); // spoj / vzor má zpoždění nebo zrušení
   let touched = [], viewOf = null;
   function setLive(changes) {
+    first.reset();
     for (const t of touched) {
       const a = off[t], b = off[t + 1];
       arr.set(plain.arr.subarray(a, b), a); dep.set(plain.dep.subarray(a, b), a); flags.set(plain.flags.subarray(a, b), a);
@@ -253,8 +268,13 @@ export function makeTripBased(net, transfers) {
     for (const [y, st] of starts) for (let e = stopPatStart[y]; e < stopPatStart[y + 1]; e++) {
       const p = stopPatP[e], j = stopPatI[e];
       if (skip && skip[patTag[p]]) continue;
-      for (let t = vStart[p], end = vStart[p + 1]; t < end; t++) {
+      // bez předbíhání jsou odjezdy seřazené: začne se půlením a skončí s oknem (velké nádraží má tisíce spojů denně)
+      const end = vStart[p + 1], sorted = !dirty[p];
+      let t = vStart[p];
+      if (sorted) for (let hi = end; t < hi;) { const m = (t + hi) >>> 1; if (dep[off[m] + j] - st.w < t0) t = m + 1; else hi = m; }
+      for (; t < end; t++) {
         const tau = dep[off[t] + j] - st.w;
+        if (sorted && tau > t1 + 3600) break;
         if (tau < t0 || tau > t1 + 3600 || !(flags[off[t] + j] & 1)) continue;
         const key = tau > t1 ? AFTER : Math.floor(tau / 60);
         (groups.get(key) ?? groups.set(key, []).get(key)).push(t, j, tau, st.from);
@@ -302,7 +322,7 @@ export function makeTripBased(net, transfers) {
               const j = toPos[r], p2 = patOf[u];
               if (skip && skip[patTag[p2]]) continue;
               if (late[t] || lateP[p2]) {
-                u = first(p2, j, a + toNeed[r]);
+                u = first(p2, j, a + toNeed[r], u);
                 if (u < 0 || (p2 === patOf[t] && u >= t && j >= i)) continue;
               } else if (!(flags[off[u] + j] & 1)) continue;
               push(u, j, k + 1, limit, x, i);
@@ -324,5 +344,51 @@ export function makeTripBased(net, transfers) {
     return out;
   }
 
-  return { d, setLive, profile };
+  // Jen nejdřívější příjezd (s od půlnoci dne d, INF = nic): z každé zastávky první spoj každého vzoru. Milisekundy; plánovač
+  // tím RAPTORu předem řekne, co musí překonat, a ten pak neprochází půl republiky. first = přestup před prvním nástupem.
+  function earliest(srcs, dsts, t0, { maxRides = MAX_K, skip = null, access = null, first: before = 0, until = INF - 1, lb }) {
+    const limit = Math.min(maxRides, MAX_K), marked = [];
+    for (const x of dsts) { tgt[x] = 0; marked.push(x); }
+    for (const x of dsts) for (let e = fpStart[x]; e < fpEnd(x); e++) { const s = fpTo[e]; if (fpSec[e] < tgt[s]) { tgt[s] = fpSec[e]; marked.push(s); } }
+    for (let k = 1; k <= limit; k++) RK[k].set(full);
+    const starts = new Map(srcs.map((s) => [s, (access?.get(s) ?? 0) + before]));
+    let best = until + 1;
+    for (const s of srcs) {
+      const w0 = access?.get(s) ?? 0;
+      if (tgt[s] < INF && t0 + w0 + tgt[s] < best) best = t0 + w0 + tgt[s];
+      for (let e = fpStart[s]; e < fpEnd(s); e++) { const y = fpTo[e], w = w0 + Math.max(fpSec[e], before); if (!(starts.get(y) <= w)) starts.set(y, w); }
+    }
+    qn = 0;
+    for (const [y, w] of starts) for (let e = stopPatStart[y]; e < stopPatStart[y + 1]; e++) {
+      const p = stopPatP[e], j = stopPatI[e];
+      if (skip && skip[patTag[p]]) continue;
+      const t = first(p, j, t0 + w);
+      if (t >= 0) push(t, j, 1, limit, -1, 0);
+    }
+    for (let k = 1, head = 0; k <= limit && head < qn; k++) for (const tail = qn; head < tail; head++) {
+      const t = qT[head], ps = patStart[patOf[t]], o = off[t];
+      for (let i = qA[head] + 1, end = qB[head]; i <= end; i++) {
+        const a = arr[o + i];
+        if (a >= best) { if (dirty[patOf[t]]) continue; break; }
+        if (!(flags[o + i] & 2)) continue;
+        const s = patStops[ps + i];
+        if (a + tgt[s] < best) best = a + tgt[s];
+        if (k === limit || a + lb[s] >= best) continue;
+        for (let r = trStart[o + i], e = trEnd[o + i]; r < e; r++) {
+          let u = toTrip[r];
+          const j = toPos[r], p2 = patOf[u];
+          if (skip && skip[patTag[p2]]) continue;
+          if (late[t] || lateP[p2]) {
+            u = first(p2, j, a + toNeed[r], u);
+            if (u < 0 || (p2 === patOf[t] && u >= t && j >= i)) continue;
+          } else if (!(flags[off[u] + j] & 1)) continue;
+          push(u, j, k + 1, limit, head, i);
+        }
+      }
+    }
+    for (const s of marked) tgt[s] = INF;
+    return best > until ? INF : best;
+  }
+
+  return { d, setLive, profile, earliest };
 }

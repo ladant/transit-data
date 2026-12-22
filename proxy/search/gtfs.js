@@ -1,4 +1,5 @@
 // GTFS (zip) -> vstup pro buildNet. Pro měření a pozdější sestavení balíčku; používá čtečky ze scripts/build-timetable.mjs.
+import { scopeOfPrefix } from '../countries.js';
 import { readFileSync } from 'node:fs';
 import { makeBuilder } from './net.js';
 import { readGtfsZip, table, serviceMasks, gtfsExtended, skippedRoutes } from '../../scripts/build-timetable.mjs';
@@ -31,7 +32,7 @@ const PREFIX = Object.fromEntries(configFeeds());
 // Zdroje bez polohy zastávek (config: geoFill, slovenské autobusy z CIS): poloha se doplní z OSM a měst (opts.fills, scripts/build-search.mjs),
 // zastávka bez ní se nepoužije – stejně jako v seznamu zastávek aplikace. Jinak by všechny skončily na (0, 0) a hledání by nepřestupů zahltily.
 const GEO_FILL = new Set(Object.values(JSON.parse(readFileSync(RULES_FILE, 'utf8'))).flatMap((r) => r.feeds ?? []).filter((f) => f.geoFill).map((f) => f.id));
-const SK_SCOPE = (id) => { const m = /^sk:([a-z-]+):/.exec(PREFIX[id] ?? ''); return m ? `sk:${m[1]}` : undefined; };
+const ownScope = (id) => scopeOfPrefix(PREFIX[id]); // zdroje dalších zemí (sk:zsr: → sk:zsr)
 const feedRules = () => new Map(Object.values(JSON.parse(readFileSync(RULES_FILE, 'utf8'))).flatMap((r) => r.feeds ?? []).filter((f) => f.skipLicencesOf || f.onlyMissingFrom || f.skipLinesOf).map((f) => [f.id, f]));
 
 const ymd = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`; };
@@ -44,7 +45,7 @@ export function buildFromGtfs(zipPath, opts = {}) {
   const rail = paths.some((p) => basename(p, '.zip') === ALL_TRAINS);
   // metry chůze mezi dvěma místy: po chodnících (opts.walk, viz walk.js), jinak vzdušnou čarou
   const walk = (a, b) => opts.walk?.(a, b) ?? distM(a, b);
-  const stops = [], nodes = [], services = [], transfers = [], lines = [], lineNo = new Map();
+  const stops = [], nodes = [], services = [], transfers = [], lines = [], lineNo = new Map(), stopWc = [];
   const builder = makeBuilder({ nodes, days, services, lines, keepIds });
   const official = { stop: new Map(), node: new Map() }; // nejkratší přestup podle dopravce (s)
   const inside = []; // přestupy uvnitř stanic podle cest v datech
@@ -53,7 +54,7 @@ export function buildFromGtfs(zipPath, opts = {}) {
   const last = new Map(); // dopravce -> poslední den okna, na který má v řádech aspoň jeden spoj
   paths.forEach((p, f) => {
     const n0 = services.length, name = SYSTEM[basename(p, '.zip')] ?? COVERS[basename(p, '.zip')];
-    addFeed(builder, p, f, { rules, seen, official, links, inside, base, days, stops, nodes, services, transfers, lines, lineNo, scope: opts.scope ?? SCOPES[basename(p, '.zip')] ?? SK_SCOPE(basename(p, '.zip')) ?? 'pid', idPrefix: PREFIX[basename(p, '.zip')] ?? '', noTrains: rail && basename(p, '.zip') !== ALL_TRAINS && !SK_SCOPE(basename(p, '.zip')), fill: fills?.get(basename(p, '.zip')) ?? null, prefix: paths.length > 1 });
+    addFeed(builder, p, f, { rules, seen, official, links, inside, base, days, stops, nodes, services, transfers, lines, lineNo, stopWc, scope: opts.scope ?? SCOPES[basename(p, '.zip')] ?? ownScope(basename(p, '.zip')) ?? 'pid', idPrefix: PREFIX[basename(p, '.zip')] ?? '', noTrains: rail && basename(p, '.zip') !== ALL_TRAINS && !ownScope(basename(p, '.zip')), fill: fills?.get(basename(p, '.zip')) ?? null, prefix: paths.length > 1 });
     const any = services.slice(n0).reduce((a, m) => (a | m) >>> 0, 0);
     if (name && any) last.set(name, Math.max(last.get(name) ?? 0, 31 - Math.clz32(any)));
   });
@@ -81,7 +82,7 @@ export function buildFromGtfs(zipPath, opts = {}) {
   const platforms = new Map();
   for (const s of stops) platforms.set(s.node, (platforms.get(s.node) ?? 0) + 1);
   const change = stops.map((s, i) => official.stop.get(i) ?? official.node.get(s.node) ?? defaultChange(s.train, platforms.get(s.node)));
-  return { net: builder.finish({ transfers, far, change, hop: WALK_BASE, coords: { lat: stops.map((s) => s.lat || 0), lon: stops.map((s) => s.lon || 0) } }), stops, base, ends };
+  return { net: builder.finish({ transfers, far, change, stopWc: stopWc.some(Boolean) ? stopWc : null, hop: WALK_BASE, coords: { lat: stops.map((s) => s.lat || 0), lon: stops.map((s) => s.lon || 0) } }), stops, base, ends };
 }
 
 // Uzavřené areály (config/walk-blocked.json): pěší přestup mezi zastávkou areálu a zastávkou mimo něj se ruší
@@ -142,14 +143,16 @@ function nearTransfers(stops, transfers, walk, nearM, only = null, points = null
   }
 }
 
-function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside, base, days, stops, nodes, services, lines, lineNo, scope, idPrefix, prefix, noTrains, fill }) {
-  const { files, stopTimes } = readGtfsZip(readFileSync(zipPath), ['transfers.txt', 'pathways.txt']);
+function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside, base, days, stops, nodes, services, lines, lineNo, stopWc, scope, idPrefix, prefix, noTrains, fill }) {
+  const { files, stopTimes } = readGtfsZip(readFileSync(zipPath), ['transfers.txt', 'pathways.txt', 'vehicle_boardings.txt']);
   const id = basename(zipPath, '.zip'), rule = rules.get(id);
   const twin = seen.get(rule?.onlyMissingFrom); // zkrácená verze téhož zdroje: stejné zastávky se nezakládají podruhé
   const stopIdx = new Map(), parents = new Map();
   const first = stops.length;
-  const rows = [...table(files['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'parent_station', 'location_type'])];
-  const paths = stationPaths(rows, [...table(files['pathways.txt'], ['from_stop_id', 'to_stop_id', 'pathway_mode', 'is_bidirectional', 'traversal_time', 'stair_count', 'signposted_as', 'reversed_signposted_as'])]);
+  const rows = [...table(files['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'parent_station', 'location_type', 'wheelchair_boarding'])];
+  const paths = stationPaths(rows, [...table(files['pathways.txt'], ['from_stop_id', 'to_stop_id', 'pathway_mode', 'is_bidirectional', 'traversal_time', 'stair_count', 'signposted_as', 'reversed_signposted_as'])], [...table(files['vehicle_boardings.txt'] ?? '', ['child_sequence', 'boarding_area_id'])]);
+  // nástupiště bez vlastního údaje ho má podle GTFS po stanici
+  const wcOf = new Map(rows.map((s) => [s.stop_id, Number(s.wheelchair_boarding) || 0]));
   for (const s of rows) {
     if (s.location_type === '1' || s.location_type === '3' || s.location_type === '4') continue;
     const known = twin?.stopIdx.get(s.stop_id);
@@ -159,9 +162,11 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     if (GEO_FILL.has(id) && !(Number(s.stop_lat) > 40 && Number(s.stop_lon) > 10)) continue; // bez polohy a bez města se nepoužije
     stopIdx.set(s.stop_id, stops.length);
     stops.push({ id: idPrefix + s.stop_id, name: withoutPlatform(GEO_FILL.has(id) ? s.stop_name.replace(/,,\s*/, ', ') : s.stop_name), lat: +s.stop_lat, lon: +s.stop_lon, node: s.parent_station, feed });
+    stopWc.push(wcOf.get(s.stop_id) || wcOf.get(s.parent_station) || 0);
   }
   for (const [id, exits] of paths.exits) if (stopIdx.has(id)) stops[stopIdx.get(id)].exits = exits;
   for (const [a, b, , sign] of paths.inside) if (sign && stopIdx.has(a) && stopIdx.has(b)) (stops[stopIdx.get(a)].signs ??= {})[stops[stopIdx.get(b)].id] = sign;
+  for (const [a, b, , sign, cars] of paths.inside) if (sign && cars && stopIdx.has(a) && stopIdx.has(b)) (stops[stopIdx.get(a)].cars ??= {})[stops[stopIdx.get(b)].id] = cars;
   // vchody bez popsaných cest (STIB): jen pro pokyn, kterým jít; na hledání nemají vliv
   const entrances = new Map();
   for (const s of rows) if (s.location_type === '2' && s.parent_station && s.stop_name) (entrances.get(s.parent_station) ?? entrances.set(s.parent_station, []).get(s.parent_station)).push({ lat: +s.stop_lat, lon: +s.stop_lon, name: s.stop_name });
@@ -209,8 +214,8 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     skipLicences: seen.get(rule.skipLicencesOf)?.licences,
     skipLines: other && { licence: new RegExp(rule.skipLinesOf.licence), names: other.lineNames },
   });
-  const tripSvc = new Map(), tripLine = new Map();
-  for (const t of table(files['trips.txt'], ['trip_id', 'service_id', 'route_id'])) { if (skip?.has(t.route_id) || (noTrains && lines[routeLine.get(t.route_id)]?.kind === 'train')) continue; tripSvc.set(t.trip_id, svcOf(t.service_id)); tripLine.set(t.trip_id, routeLine.get(t.route_id) ?? 0); }
+  const tripSvc = new Map(), tripLine = new Map(), tripWc = new Map();
+  for (const t of table(files['trips.txt'], ['trip_id', 'service_id', 'route_id', 'wheelchair_accessible'])) { if (skip?.has(t.route_id) || (noTrains && lines[routeLine.get(t.route_id)]?.kind === 'train')) continue; tripSvc.set(t.trip_id, svcOf(t.service_id)); tripLine.set(t.trip_id, routeLine.get(t.route_id) ?? 0); if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') tripWc.set(t.trip_id, Number(t.wheelchair_accessible)); }
 
   // Řádky jednoho spoje nemusí jít po sobě (SNCB od 12. 12., De Lijn a TEC vždy): nejdřív se posbírají do
   // číselných polí (21 B na řádek), pak se po spojích seřadí podle stop_sequence a teprve potom jdou do builderu.
@@ -243,7 +248,7 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     const rows = Array.from(order.subarray(end[i] - count[i], end[i])).sort((x, y) => get(x, 'q') - get(y, 'q'));
     const kind = lines[tripLine.get(ids[i])]?.kind;
     if (kind === 'train' || kind === 'metro') for (const n of rows) { const s = stops[get(n, 's')]; s.rail = true; if (kind === 'train') s.train = true; }
-    builder.addTrip(idPrefix + ids[i], tripSvc.get(ids[i]), rows.map((n) => get(n, 's')), rows.map((n) => get(n, 'a')), rows.map((n) => get(n, 'd')), rows.map((n) => get(n, 'f')), rows.map((n) => get(n, 'q')), tripLine.get(ids[i]));
+    builder.addTrip(idPrefix + ids[i], tripSvc.get(ids[i]), rows.map((n) => get(n, 's')), rows.map((n) => get(n, 'a')), rows.map((n) => get(n, 'd')), rows.map((n) => get(n, 'f')), rows.map((n) => get(n, 'q')), tripLine.get(ids[i]), tripWc.get(ids[i]) ?? 0);
   }
 
   readTransfers(table(files['transfers.txt'], ['from_stop_id', 'to_stop_id', 'transfer_type', 'min_transfer_time', 'from_trip_id', 'to_trip_id', 'from_route_id', 'to_route_id']), { stops, stopIdx, official, links });
