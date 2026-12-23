@@ -1,6 +1,6 @@
 {
   "pid": {
-    "exploreStops": "https://ladant.github.io/odjezdy-test/data/stops-pid.json",
+    "exploreStops": "https://etappy.app/data/stops-pid.json",
     "explore": { "name": "PID", "view": { "center": [14.43, 50.08], "zoom": 10 }, "alerts": "https://pid.cz/mimoradnosti/", "tidy": false },
     "name": "Praha a Středočeský kraj (PID)",
     "detours": ["tram"],
@@ -190,7 +190,7 @@
   },
   "czpid": {
     "merge": ["pid", "cz"],
-    "stopsBase": "https://ladant.github.io/odjezdy-test/data/stops-pid.json",
+    "stopsBase": "https://etappy.app/data/stops-pid.json",
     "name": "Česko včetně Prahy a Středočeského kraje (PID + zbytek ČR)",
     "note": "Zkouška sloučení (11. 12.): zdroje a živé feedy regionů pid a cz v jednom jízdním řádu. PID má přednost, vlaky CZPTT v oblasti PID bez tabule (boardsExcludeBox).",
     "tz": "Europe/Prague",

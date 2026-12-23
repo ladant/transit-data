@@ -202,11 +202,11 @@ function searchIndex(node) {
   return node._search;
 }
 
-const lists = new WeakMap(); // seznam zastávek -> { version, words, kinds, towns, ids }
+const lists = new WeakMap(); // seznam zastávek -> { version, words, kinds, towns }
 function listIndex(nodes) {
   let ix = lists.get(nodes);
   if (ix?.version === searchVersion && ix.size === nodes.length) return ix;
-  ix = { version: searchVersion, size: nodes.length, words: new Map(), kinds: new Map(), towns: null, ids: null };
+  ix = { version: searchVersion, size: nodes.length, words: new Map(), kinds: new Map(), towns: null };
   const put = (map, k, i) => { const l = map.get(k); if (l) l.push(i); else map.set(k, [i]); };
   for (let i = 0; i < nodes.length; i++) {
     const s = searchIndex(nodes[i]);
@@ -230,6 +230,20 @@ export function warmSearch(nodes, { idle, before = () => {}, live = () => true, 
   idle(run);
 }
 export const searchReady = (nodes) => lists.has(nodes);
+// Než je rejstřík hotový (slabý telefon ~10 s po otevření): zastávky, které mají v názvu slovo začínající jako první slovo dotazu. Hledá se rovnou
+// v původních názvech výrazem s háčky, rejstřík se pak staví jen pro ně. null = dotaz je moc krátký nebo obecný, na něj se počká.
+const ACCENTS = { a: 'aáäâàãå', c: 'cčç', d: 'dď', e: 'eéěëêè', i: 'iíîïì', l: 'lľĺł', n: 'nňñ', o: 'oóôöőò', r: 'rřŕ', s: 'sšś', t: 'tť', u: 'uúůüűûù', y: 'yýÿ', z: 'zžźż' };
+export function quickPool(nodes, query, max = 1500) {
+  const w = normalize(query).split(' ')[0];
+  if (w.length < 2) return null;
+  const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${[...w].map((c) => (ACCENTS[c] ? `[${ACCENTS[c]}]` : c)).join('')}`, 'iu');
+  const out = [];
+  for (const n of nodes) {
+    if (!(re.test(n.n) || (n.m && re.test(n.m)) || n.o?.some((x) => re.test(x)) || n.x?.some((x) => re.test(x[2])))) continue;
+    if (out.push(n) > max) return null;
+  }
+  return out.length ? out : null;
+}
 // Zastávky obce: obec v datech, jinak část názvu před čárkou, nebo celý název (nádraží se často jmenuje jen obcí)
 export const townOfNode = (n) => n.m || (n.n.includes(',') ? n.n.split(',')[0] : null);
 export function nodesInTown(nodes, town) {
@@ -240,10 +254,17 @@ export function nodesInTown(nodes, town) {
   }
   return ix.towns.get(town) ?? [];
 }
+const idMaps = new WeakMap(); // zvlášť od rejstříku hledání: kvůli ikoně u uložené zastávky se nesmí celý stavět
+// připraví ho po kouskách v klidu, ať na něj nečeká první klepnutí na Odkud
+export function warmIds(nodes, idle) {
+  const ids = new Map();
+  const run = (i) => { for (const n of nodes.slice(i, i + 4000)) ids.set(String(n.id), n); if (i + 4000 < nodes.length) idle(() => run(i + 4000)); else if (!idMaps.has(nodes)) idMaps.set(nodes, ids); };
+  idle(() => run(0));
+}
 export function nodeById(nodes, id) {
-  const ix = listIndex(nodes);
-  ix.ids ??= new Map(nodes.map((n) => [String(n.id), n]));
-  return ix.ids.get(String(id)) ?? null;
+  let ids = idMaps.get(nodes);
+  if (!ids) idMaps.set(nodes, ids = new Map(nodes.map((n) => [String(n.id), n])));
+  return ids.get(String(id)) ?? null;
 }
 
 // Stejné místo ve víc státech: zásahy dostanou country. Vrací Map(místo -> stát, který jde napřed): jezdí-li do jednoho vlak a do druhého ne
@@ -848,4 +869,15 @@ export function exitIndex(stops, exit, from = 0) {
   if (bySeq >= 0) return bySeq;
   const i = stops.findIndex((s, k) => k > from && (s.id === exit.id || s.name === exit.name));
   return i;
+}
+
+// Barvy štítku linky z dat (hex BEZ křížku, jak je dává GTFS): pro odznak v aplikaci i pro obrázek ke sdílení (plátno
+// neplatnou barvu tiše ignoruje, číslo linky pak splynulo s podkladem). Neplatná barva = null, platí barva druhu dopravy.
+export function lineColors(color, text) {
+  const hex = /^[0-9A-Fa-f]{6}$/;
+  if (!hex.test(color ?? '')) return null;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(color.slice(i, i + 2), 16));
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const own = hex.test(text ?? '') && text.toUpperCase() !== color.toUpperCase();
+  return { bg: `#${color}`, fg: own ? `#${text}` : lum > 0.62 ? '#1B1C20' : '#fff', pale: lum > 0.9 }; // světlá barva: tmavý text
 }
