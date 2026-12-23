@@ -158,6 +158,7 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     const known = twin?.stopIdx.get(s.stop_id);
     if (known !== undefined) { stopIdx.set(s.stop_id, known); continue; }
     const fix = fill?.get(s.stop_id);
+    if (fix === null) continue; // poloha ze zdroje nesedí s řádem (geoFill)
     if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; }
     if (GEO_FILL.has(id) && !(Number(s.stop_lat) > 40 && Number(s.stop_lon) > 10)) continue; // bez polohy a bez města se nepoužije
     stopIdx.set(s.stop_id, stops.length);

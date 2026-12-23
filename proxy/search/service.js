@@ -20,7 +20,7 @@ import { serialize, deserialize, withoutFar, slimFootpaths, symFootpaths } from 
 import { makePlanner } from './planner.js';
 import { changesFromFeed } from './live.js';
 import { bridgeChanges } from './twins.js';
-import { encodeDelays } from './delays.js';
+import { encodeDelays, packKey } from './delays.js';
 import { decodeFeed } from '../timetable/gtfs-rt.js';
 import { pickSource } from '../timetable/source.js';
 
@@ -108,7 +108,9 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       if (!existsSync(file) && prebuilt) continue; // den bez přestupů: hledá RAPTOR
       if (!existsSync(file)) await queueBuild([cacheDir, name, String(day), file]);
       if (built !== b) return; // mezitím se postavil nový balík
-      const t = deserializeTransfers(readFileSync(file));
+      const bytes = await readFile(file); // stovky MB: čtení nesmí zastavit hledání (disk serveru 67 MB/s, tj. vteřiny), do té doby hledá RAPTOR
+      if (built !== b) return;
+      const t = deserializeTransfers(bytes);
       const engine = t && makeTripBased(b.net, t);
       if (engine) b.planner.setFast(engine); else log(`hledání: přestupy ${basename(file)} nesedí k balíku`);
     }
@@ -381,8 +383,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     await refreshLive(b); // nejvýš jednou za minutu (LIVE_MS), jinak hotové
     if (!b.liveChanges) return null;
     if (!b.delays) {
-      const ids = parts(b, false).find((p) => p.name === 'cisla').hash;
-      const body = JSON.stringify(encodeDelays(b.net, b.liveChanges, b.liveKnown, { ids, at: liveAt }));
+      const hashes = Object.fromEntries(parts(b, false).map((p) => [p.name, p.hash]));
+      const body = JSON.stringify(encodeDelays(b.net, b.liveChanges, b.liveKnown, { ids: hashes.cisla, at: liveAt, pack: packKey(hashes) }));
       b.delays = promisify(gzip)(body).then((gz) => ({ at: liveAt, gz, etag: `"${createHash('sha1').update(gz).digest('hex').slice(0, 16)}"` }));
     }
     return b.delays;

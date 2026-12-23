@@ -78,33 +78,35 @@ export function osmLocate(grid, name, center, maxKm = 8) {
   return best?.p ?? null;
 }
 
+// Záznam GeoNames nese všechny obce téhož jména za sebou (lat, lon, obyvatel, lat, lon, obyvatel, …), největší první.
+export const namesakes = (v) => { const out = []; for (let i = 0; i + 2 < (v?.length ?? 0); i += 3) out.push([v[i], v[i + 1], v[i + 2]]); return out; };
+
 // Zkratky v názvech obcí („Lipt.Mikuláš“, „Vranov n.Topľou“, „Spišská N.Ves“): stejný počet slov a každé je začátkem slova v GeoNames.
 export function townFuzzy(towns, key) {
   const q = key.split(' ');
-  let best = null;
+  const all = [];
   for (const [name, v] of towns) {
     const o = name.split(' ');
     if (o.length !== q.length || !q.every((t, i) => o[i].startsWith(t))) continue;
-    if (!best || v[2] > best[2]) best = v;
+    all.push(...namesakes(v));
   }
-  return best;
+  return all.sort((a, b) => b[2] - a[2]);
 }
 
 // Obce Slovenska z GeoNames (CC BY 4.0, SK.zip ~0,5 MB): střed obce pro zastávky, jejichž obec nemá v datech žádnou zastávku s polohou.
-// Map(normalizovaný název -> [lat, lon]); největší obec vyhrává při shodě jmen.
+// Map(normalizovaný název -> viz namesakes); kterou z nich zastávka myslí, rozhodnou jízdní doby (scripts/build-timetable.mjs geoFill).
 export async function loadGeoNamesTowns(cacheFile, { log = console.log, fetchImpl = fetch } = {}) {
   const build = (text) => {
-    const best = new Map();
+    const found = new Map();
     for (const line of text.split('\n')) {
       const c = line.split('\t');
       if (c[6] !== 'P') continue;
       const pop = Number(c[14]) || 0;
-      for (const n of new Set([c[1], c[2]])) {
-        const k = norm(n);
-        if (k && (!best.has(k) || best.get(k)[2] < pop)) best.set(k, [Number(c[4]), Number(c[5]), pop]);
+      for (const k of new Set([norm(c[1]), norm(c[2])])) {
+        if (k) (found.get(k) ?? found.set(k, []).get(k)).push([Number(c[4]), Number(c[5]), pop]);
       }
     }
-    return best;
+    return new Map([...found].map(([k, l]) => [k, l.sort((a, b) => b[2] - a[2]).flat()]));
   };
   try { return new Map(Object.entries(JSON.parse(await readFile(cacheFile, 'utf8')))); } catch { /* stáhnout */ }
   try {

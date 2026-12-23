@@ -28,7 +28,7 @@ import { czechName } from '../proxy/timetable/names.js';
 import { shapePath } from '../proxy/polyline.js';
 import { createHash } from 'node:crypto';
 import { runIndex, trainIndex } from '../proxy/timetable/runs.js';
-import { loadOsmStops, loadGeoNamesTowns, townFuzzy, osmIndex, osmLocate, norm } from './osm-stops.mjs';
+import { loadOsmStops, loadGeoNamesTowns, townFuzzy, namesakes, osmIndex, osmLocate, norm } from './osm-stops.mjs';
 import { loadRailNet, railShape } from './rail-shapes.mjs';
 import { appStops, fixPlaces, mergeBase } from './app-stops.mjs';
 import { packStops } from '../proxy/stops-pack.js';
@@ -196,6 +196,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       // MHD Brna (IDS JMK) píše zastávky bez obce („Hlavní nádraží“): podle tarifní zóny se obec doplní, ať je v hledání a se stejnou stanicí z jiného zdroje
       if (feed.cityPrefix && !name.includes(',') && feed.cityPrefix.zones.includes(s.zone_id)) name = `${feed.cityPrefix.city}, ${name}`;
       const fix = feed.fill?.get(s.stop_id);
+      if (fix === null) continue; // poloha ze zdroje nesedí s řádem (geoFill)
       if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; }
       if (feed.geoFill && !(Number(s.stop_lat) > 40 && Number(s.stop_lon) > 10)) continue; // bez polohy a bez města: zastávka se nepoužije
       stops[P + s.stop_id] = [name, s.platform_code || s.stop_name.match(PLATFORM_SUFFIX)?.[1] || null, P + node, round5(s.stop_lat), round5(s.stop_lon), ...(feed.tracks ? [1] : [])];
@@ -601,36 +602,100 @@ export async function loadZip(url, headers, cacheFile) {
 
 // Zdroj z Národního katalogu otevřených dat (data.slovensko.sk): adresa souboru se mění s každou verzí, proto se hledá
 // přes jejich SPARQL (nejnovější distribuce datové sady podle data změny).
-// Zastávky bez souřadnic (zdroj píše -1/0): místo je střed ostatních zastávek téhož města (název před první čárkou).
-// Přibližné, ale zastávka je aspoň v hledání a u správného města; bez shody zůstane bez polohy (do „Poblíž“ se nedostane).
+// Zastávky bez souřadnic (zdroj píše -1/0): místo se odvodí z názvu obce (před první čárkou) – z ostatních zastávek obce, z GeoNames a z OSM.
+// Obcí téhož jména bývá víc (Praha u Lučence × hlavní město, šestkrát Dubová), proto rozhodují sousední zastávky spojů: vezme se obec, do které
+// se od nich dá podle řádu dojet. Dřív vyhrála první nalezená a autobus z Lučence „dojel“ za 7 minut na Florenc (22. 12.).
+// Kontrolují se tak i souřadnice ze zdroje. Kam se podle řádu dojet nedá, polohu nedostane: raději bez zastávky než na špatném místě.
+// texts = [[zdroj, stops.txt, průchod stop_times.txt?]]; bez jízdních řádů platí první kandidát. Vrací Map(zdroj -> Map(zastávka -> [lat, lon] | null)).
+const KM = (a, b) => Math.hypot((a[0] - b[0]) * 111.3, (a[1] - b[1]) * 111.3 * Math.cos((a[0] * Math.PI) / 180));
+const excess = (km, min) => km - (min + 2) * 2.2 - 5; // o kolik km je to dál, než se dá dojet (130 km/h a rezerva na celé minuty v řádu a střed obce místo zastávky)
+const SAME_TOWN_KM = 15;
 export function geoFill(texts, osm = null, geonames = null) {
   const ok = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a > 40 && b > 10;
-  const key = (name) => String(name).split(',')[0].trim().toLowerCase();
-  const rows = texts.map(([id, text]) => [id, [...table(text, ['stop_id', 'stop_name', 'stop_lat', 'stop_lon'])]]);
-  const towns = new Map();
-  for (const [, list] of rows) for (const s of list) {
-    const la = Number(s.stop_lat), lo = Number(s.stop_lon);
-    if (!ok(la, lo)) continue;
-    const t = towns.get(key(s.stop_name)) ?? { la: [], lo: [] };
-    t.la.push(la); t.lo.push(lo); towns.set(key(s.stop_name), t);
+  const key = (name) => norm(String(name).split(',')[0]);
+  const med = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
+  const all = new Map(); // „zdroj\tzastávka“ -> { id, sid, name, given, p, near: Map(soused -> nejdelší jízda v min) }
+  for (const [id, text] of texts) for (const s of table(text, ['stop_id', 'stop_name', 'stop_lat', 'stop_lon'])) {
+    const p = [Number(s.stop_lat), Number(s.stop_lon)], given = ok(...p) ? p : null;
+    all.set(`${id}\t${s.stop_id}`, { id, sid: s.stop_id, name: s.stop_name, given, p: given, near: new Map() });
   }
-  const normTown = (name) => norm(String(name).split(',')[0]);
-  const med = (a) => a.sort((x, y) => x - y)[a.length >> 1];
-  const out = new Map();
-  let filled = 0, missing = 0, byOsm = 0;
-  for (const [id, list] of rows) {
-    const m = new Map();
-    for (const s of list) {
-      if (ok(Number(s.stop_lat), Number(s.stop_lon))) continue;
-      const t = towns.get(key(s.stop_name));
-      const gn = geonames && (geonames.get(normTown(s.stop_name)) ?? townFuzzy(geonames, normTown(s.stop_name)));
-      const center = t ? [med([...t.la]), med([...t.lo])] : gn ? [gn[0], gn[1]] : null;
-      const at = osm && osmLocate(osm, s.stop_name, center);
-      if (at) { m.set(s.stop_id, at); byOsm++; } else if (center) { m.set(s.stop_id, center); filled++; } else { missing++; if (process.env.GEO_DEBUG && missing < 25) console.log("  bez polohy:", s.stop_name); }
+  for (const [id, , stopTimes] of texts) {
+    let trip = null, prev = null, at = 0;
+    stopTimes?.((r) => {
+      const arr = gtfsSeconds(r.arrival_time) ?? gtfsSeconds(r.departure_time);
+      const s = all.get(`${id}\t${r.stop_id}`);
+      if (arr === null || !s) return;
+      if (r.trip_id === trip && prev !== s && arr >= at) {
+        const min = (arr - at) / 60;
+        if (!(prev.near.get(s) >= min)) { prev.near.set(s, min); s.near.set(prev, min); }
+      }
+      trip = r.trip_id; prev = s; at = gtfsSeconds(r.departure_time) ?? arr;
+    });
+  }
+  const legs = (s) => [...s.near].filter(([o]) => o.p && o !== s);
+  // podíl sousedů, ke kterým se z místa p podle řádu dojet nedá; od poloviny výš je zastávka nejspíš v jiné obci
+  const far = (s, p = s.p) => { const l = legs(s); return l.filter(([o, min]) => excess(KM(p, o.p), min) > 0).length / (l.length || 1); };
+  const lost = (s) => far(s) >= 0.5;
+  const towns = new Map(); // obec -> [[lat, lon] zastávek s polohou]
+  for (const s of all.values()) if (s.given) (towns.get(key(s.name)) ?? towns.set(key(s.name), []).get(key(s.name))).push(s);
+  const fuzzy = new Map();
+  const centers = (s) => {
+    const k = key(s.name), groups = [];
+    for (const t of towns.get(k) ?? []) {
+      if (t === s || t.bad) continue;
+      const g = groups.find((x) => KM(x[0], t.given) < SAME_TOWN_KM);
+      if (g) g.push(t.given); else groups.push([t.given]);
     }
-    out.set(id, m);
+    const own = groups.sort((a, b) => b.length - a.length).map((g) => [med(g.map((p) => p[0])), med(g.map((p) => p[1]))]);
+    let gn = geonames ? namesakes(geonames.get(k)) : [];
+    if (geonames && !gn.length) gn = fuzzy.get(k) ?? fuzzy.set(k, townFuzzy(geonames, k)).get(k);
+    return [...own, ...gn.filter((g) => !own.some((c) => KM(c, g) < SAME_TOWN_KM / 2)).map((g) => [g[0], g[1]])];
+  };
+  const places = (s) => (s.places ??= centers(s).map((c) => { const o = osm && osmLocate(osm, s.name, c); return { p: o ?? c, osm: Boolean(o) }; }));
+  // jak moc se vzdálenosti k sousedům liší od toho, co se za tu dobu obvykle ujede (45 km/h); nedojezdné hodně
+  const cost = (s, p) => { const l = legs(s); return l.reduce((sum, [o, min]) => { const km = KM(p, o.p); return sum + Math.abs(Math.log((km + 3) / (min * 0.75 + 3))) + (excess(km, min) > 0 ? 10 : 0); }, 0) / (l.length || 1); };
+  const choose = (s) => {
+    const list = places(s);
+    let best = list[0] ?? null;
+    if (list.length > 1 && legs(s).length) for (const c of list) if (cost(s, c.p) < cost(s, best.p) - 0.05) best = c;
+    s.p = best?.p ?? null; s.osm = best?.osm ?? false;
+  };
+  const free = [...all.values()].filter((s) => !s.given);
+  const settle = () => {
+    // napřed zastávky, u kterých není co vybírat, pak od těch s nejvíc známými sousedy; nakonec se výběr párkrát zpřesní podle všech
+    for (const s of free) s.p = null;
+    for (const s of free) if (places(s).length === 1) choose(s);
+    let rest = free.filter((s) => places(s).length > 1);
+    while (rest.length) {
+      const ready = rest.filter((s) => legs(s).length);
+      for (const s of ready.length ? ready : rest) choose(s);
+      rest = ready.length ? rest.filter((s) => !s.p) : [];
+    }
+    for (let i = 0; i < 5; i++) for (const s of free) if (places(s).length > 1) choose(s);
+  };
+  settle();
+  // souřadnice ze zdroje, které s řádem nesedí: zkusí se stejně jako chybějící
+  const wrong = [...all.values()].filter((s) => s.given && lost(s) && centers(s).some((c) => !far(s, c)));
+  for (const s of wrong) { s.bad = true; free.push(s); }
+  if (wrong.length) { for (const s of free) s.places = null; settle(); }
+  // co pořád nesedí, o polohu přijde (od nejhoršího; sousedé se pak posuzují bez ní)
+  let dropped = 0;
+  for (;;) {
+    const bad = [...all.values()].filter((s) => s.p && lost(s));
+    if (!bad.length) break;
+    const worst = bad.map((s) => [s, far(s) + (s.given && !s.bad ? 0 : 1)]).sort((a, b) => b[1] - a[1])[0][0];
+    worst.p = null; worst.dropped = true; dropped++;
+    if (process.env.GEO_DEBUG) console.log('  nesedí s řádem:', worst.id, worst.name, worst.given ?? '');
   }
-  console.log(`geoFill: ${byOsm} zastávek bez polohy nalezeno v OSM, ${filled} dostalo střed města, ${missing} zůstává bez polohy`);
+  const out = new Map(texts.map(([id]) => [id, new Map()]));
+  let byOsm = 0, filled = 0, missing = 0;
+  for (const s of all.values()) {
+    if (s.p && s.p === s.given) continue;
+    if (s.p) { out.get(s.id).set(s.sid, s.p); if (s.osm) byOsm++; else filled++; continue; }
+    if (s.given) out.get(s.id).set(s.sid, null);
+    else { missing++; if (process.env.GEO_DEBUG && missing < 25) console.log('  bez polohy:', s.name); }
+  }
+  console.log(`geoFill: ${byOsm} zastávek bez polohy nalezeno v OSM, ${filled} dostalo střed obce, ${missing} zůstává bez polohy; ${wrong.length} mělo ve zdroji polohu jiné obce, ${dropped} s řádem nesedí a vynechají se`);
   return out;
 }
 
@@ -715,7 +780,7 @@ async function main() {
     const buf = local ? await readFile(path) : src[0] === 'cache' ? await readFile(path) : await loadZip(...src, path);
     // tady jen to málo, co potřebují další zdroje; celý zdroj se rozbalí až v buildRegion (open)
     const files = pickFiles(buf, feed.geoFill ? ['routes.txt', 'route_sub_agencies.txt', 'stops.txt'] : ['routes.txt', 'route_sub_agencies.txt']);
-    if (feed.geoFill) stopTexts.push([feed.id, files['stops.txt']]);
+    if (feed.geoFill) stopTexts.push([feed.id, files['stops.txt'], readGtfsZip(buf).stopTimes]);
     if (config.feeds.some((f) => f.onlyMissingFrom === feed.id)) routeIds.set(feed.id, new Set([...table(files['routes.txt'], ['route_id'])].map((r) => r.route_id)));
     if (config.feeds.some((f) => f.skipLinesOf?.feed === feed.id)) lineNames.set(feed.id, new Set([...table(files['routes.txt'], ['route_short_name'])].map((r) => r.route_short_name)));
     if (files['route_sub_agencies.txt']) licences.set(feed.id, new Set([...table(files['route_sub_agencies.txt'], ['route_licence_number'])].map((r) => r.route_licence_number)));
@@ -728,12 +793,12 @@ async function main() {
   if (args.includes('--download-only')) { console.log(`${regionId}: zdroje stažené`); return; }
   const osmBox = config.osmStops;
   // uložené výchozí soubory (config/seed): Overpass z GitHubu často selže, cache se pak naplní z nich
-  for (const n of [`osm-stops-${regionId}.json`, `geonames-${regionId}.json`]) {
+  for (const n of [`osm-stops-${regionId}.json`, `obce-${regionId}.json`]) {
     const dst = join(root, 'data', 'cache', n), src = join(root, 'config', 'seed', n);
     if (!existsSync(dst) && existsSync(src)) { await mkdir(dirname(dst), { recursive: true }); await copyFile(src, dst); }
   }
   const osm = stopTexts.length && osmBox && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(osmBox, join(root, 'data', 'cache', `osm-stops-${regionId}.json`))) : null;
-  const geonames = stopTexts.length && osmBox ? await loadGeoNamesTowns(join(root, 'data', 'cache', `geonames-${regionId}.json`)) : null;
+  const geonames = stopTexts.length && osmBox ? await loadGeoNamesTowns(join(root, 'data', 'cache', `obce-${regionId}.json`)) : null;
   const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames) : null;
   if (fills) for (const f of feeds) f.fill = fills.get(config.feeds[feeds.indexOf(f)].id) ?? null;
   // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek

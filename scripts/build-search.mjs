@@ -5,12 +5,12 @@
 // a search.json (co je aktuální; server si podle něj soubory vybere). Server nic nestaví, jen soubory načte (viz proxy/dev-server.js SEARCH_DIR).
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
-import { unzipSync, strFromU8 } from 'fflate';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createSearch } from '../proxy/search/service.js';
 import { NETWORKS, MERGED_DATA } from '../proxy/countries.js';
-import { geoFill } from './build-timetable.mjs';
+import { checkPlaces } from './check-places.mjs';
+import { geoFill, readGtfsZip } from './build-timetable.mjs';
 import { loadOsmStops, osmIndex, loadGeoNamesTowns } from './osm-stops.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,14 +38,14 @@ async function loadFills(zips, config) {
     const ids = new Set((cfg.feeds ?? []).filter((f) => f.geoFill).map((f) => f.id));
     const mine = zips.filter((z) => ids.has(basename(z, '.zip')));
     if (!mine.length) continue;
-    const texts = mine.map((z) => [basename(z, '.zip'), strFromU8(unzipSync(readFileSync(z), { filter: (f) => f.name === 'stops.txt' })['stops.txt'] ?? new Uint8Array())]);
-    for (const n of [`osm-stops-${region}.json`, `geonames-${region}.json`]) {
+    const texts = mine.map((z) => { const g = readGtfsZip(readFileSync(z)); return [basename(z, '.zip'), g.files['stops.txt'] ?? '', g.stopTimes]; });
+    for (const n of [`osm-stops-${region}.json`, `obce-${region}.json`]) {
       const dst = join(root, 'data', 'cache', n), src = join(root, 'config', 'seed', n);
       if (!existsSync(dst) && existsSync(src)) { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); }
     }
     const box = cfg.osmStops;
     const osm = box && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(box, join(root, 'data', 'cache', `osm-stops-${region}.json`)).catch(() => [])) : null;
-    const geonames = box ? await loadGeoNamesTowns(join(root, 'data', 'cache', `geonames-${region}.json`)).catch(() => null) : null;
+    const geonames = box ? await loadGeoNamesTowns(join(root, 'data', 'cache', `obce-${region}.json`)).catch(() => null) : null;
     maps.push(geoFill(texts, osm, geonames));
   }
   return maps.length ? new Map(maps.flatMap((m) => [...m])) : null;
@@ -87,6 +87,7 @@ async function main() {
   // starší sestavení pryč; search.json se píše jako poslední, ať server nikdy nevidí napůl hotová data
   for (const f of readdirSync(out)) if (/^(net|tb)-/.test(f) && !f.includes(manifest.name.slice(4))) rmSync(join(out, f));
   writeFileSync(join(out, 'search.json'), JSON.stringify({ ...manifest, zips: zips.length, missing }));
+  try { checkPlaces(out); } catch (e) { console.log(`::warning::Kontrola poloh ${net}: ${e.message}`); }
   // stlačený balík pro telefon; bez něj by ho server stlačil sám, takže chyba nevadí
   rmSync(join(out, 'balik'), { recursive: true, force: true });
   const tp = Date.now();

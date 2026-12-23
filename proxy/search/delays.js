@@ -6,7 +6,11 @@
 // `ids` = otisk části „cisla“ balíku (stejné číslování spojů); jiný otisk = balík je jiný než ten, ze kterého se počítalo.
 import { schedule } from './live.js';
 
-export function encodeDelays(net, changes, known, { ids, at }) {
+// `pack` = otisky všech částí balíku serveru (packKey): podle nich telefon pozná, že má jiný řád než server, a s internetem nechá hledat server.
+// Přesuny se vynechávají: mají dvě varianty (delší chůze) a plynou ze stejných dat jako ostatní části.
+export const packKey = (parts) => Object.entries(parts).filter(([name]) => name !== 'presuny').map(([name, hash]) => `${name}:${String(hash).slice(0, 8)}`).sort().join(' ');
+
+export function encodeDelays(net, changes, known, { ids, at, pack = undefined }) {
   const ch = [];
   for (const c of changes) {
     if (c.canceled) { ch.push([c.g, c.di, 0]); continue; }
@@ -21,7 +25,7 @@ export function encodeDelays(net, changes, known, { ids, at }) {
     if (any) ch.push([c.g, c.di, 1, runs.flat(), skipped]);
   }
   const sorted = [...known].sort((a, b) => a - b);
-  return { v: 1, ids, at, known: sorted.map((g, i) => g - (i ? sorted[i - 1] : 0)), ch };
+  return { v: 1, ids, at, ...(pack ? { pack } : {}), known: sorted.map((g, i) => g - (i ? sorted[i - 1] : 0)), ch };
 }
 
 export function decodeDelays(net, data) {
