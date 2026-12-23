@@ -189,7 +189,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     for (const s of table(f['stops.txt'], ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station', 'platform_code', 'zone_id', feed.node ?? 'parent_station'])) {
       if (s.location_type && s.location_type !== '0') continue;
       // node 'name' = podle názvu; 'nameGeo' = podle názvu a čtverce ~1,5 km (stejnojmenné zastávky různých měst se nesloučí)
-      const node = feed.node === 'name' ? `n-${slug(s.stop_name)}` : feed.node === 'nameGeo' ? `n-${slug(s.stop_name)}-${Math.round(Number(s.stop_lat) * 70)}-${Math.round(Number(s.stop_lon) * 50)}` : (feed.node && s[feed.node]) || s.parent_station || s.stop_id;
+      let node = feed.node === 'name' ? `n-${slug(s.stop_name)}` : feed.node === 'nameGeo' ? `n-${slug(s.stop_name)}-${Math.round(Number(s.stop_lat) * 70)}-${Math.round(Number(s.stop_lon) * 50)}` : (feed.node && s[feed.node]) || s.parent_station || s.stop_id;
       // 6. položka: 1 = platform_code je číslo koleje (feed s tracks: true, SNCB), jinak nástupiště
       let name = feed.czechNames ? czechName(s.stop_name) : withoutPlatform(s.stop_name);
       if (feed.geoFill) name = name.replace(/,,\s*/, ', ');
@@ -197,7 +197,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
       if (feed.cityPrefix && !name.includes(',') && feed.cityPrefix.zones.includes(s.zone_id)) name = `${feed.cityPrefix.city}, ${name}`;
       const fix = feed.fill?.get(s.stop_id);
       if (fix === null) continue; // poloha ze zdroje nesedí s řádem (geoFill)
-      if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; }
+      if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; if (fix[2]) node = s.stop_id; }
       if (feed.geoFill && !(Number(s.stop_lat) > 40 && Number(s.stop_lon) > 10)) continue; // bez polohy a bez města: zastávka se nepoužije
       stops[P + s.stop_id] = [name, s.platform_code || s.stop_name.match(PLATFORM_SUFFIX)?.[1] || null, P + node, round5(s.stop_lat), round5(s.stop_lon), ...(feed.tracks ? [1] : [])];
     }
@@ -610,13 +610,26 @@ export async function loadZip(url, headers, cacheFile) {
 const KM = (a, b) => Math.hypot((a[0] - b[0]) * 111.3, (a[1] - b[1]) * 111.3 * Math.cos((a[0] * Math.PI) / 180));
 const excess = (km, min) => km - (min + 2) * 2.2 - 5; // o kolik km je to dál, než se dá dojet (130 km/h a rezerva na celé minuty v řádu a střed obce místo zastávky)
 const SAME_TOWN_KM = 15;
-export function geoFill(texts, osm = null, geonames = null) {
+// Ručně ověřené polohy (config/seed/polohy.json): Map(zdroj -> Map(stop_id -> [lat, lon, sloupek nepatří ke stanici zdroje])); jen když sedí i název
+export function knownPlaces(id, stopsText, list) {
+  const out = new Map(), mine = list?.[id];
+  if (mine) for (const s of table(stopsText, ['stop_id', 'stop_name'])) {
+    const p = mine[s.stop_id];
+    if (p?.[0] === s.stop_name) out.set(s.stop_id, [p[1], p[2], Boolean(p[4])]);
+  }
+  for (const k of Object.keys(mine ?? {})) if (!out.has(k)) console.log(`::notice::polohy.json: ${id} ${k} (${mine[k][0]}) už ve zdroji není, záznam jde smazat`);
+  return out;
+}
+export const loadPlaces = (root) => { const f = join(root, 'config', 'seed', 'polohy.json'); return existsSync(f) ? JSON.parse(readSync(f, 'utf8')) : null; };
+
+export function geoFill(texts, osm = null, geonames = null, places0 = null) {
   const ok = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a > 40 && b > 10;
   const key = (name) => norm(String(name).split(',')[0]);
   const med = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
   const all = new Map(); // „zdroj\tzastávka“ -> { id, sid, name, given, p, near: Map(soused -> nejdelší jízda v min) }
+  const sure = new Map(texts.map(([id, text]) => [id, knownPlaces(id, text, places0)]));
   for (const [id, text] of texts) for (const s of table(text, ['stop_id', 'stop_name', 'stop_lat', 'stop_lon'])) {
-    const p = [Number(s.stop_lat), Number(s.stop_lon)], given = ok(...p) ? p : null;
+    const known = sure.get(id).get(s.stop_id), p = known ?? [Number(s.stop_lat), Number(s.stop_lon)], given = ok(...p) ? p : null;
     all.set(`${id}\t${s.stop_id}`, { id, sid: s.stop_id, name: s.stop_name, given, p: given, near: new Map() });
   }
   for (const [id, , stopTimes] of texts) {
@@ -687,10 +700,10 @@ export function geoFill(texts, osm = null, geonames = null) {
     worst.p = null; worst.dropped = true; dropped++;
     if (process.env.GEO_DEBUG) console.log('  nesedí s řádem:', worst.id, worst.name, worst.given ?? '');
   }
-  const out = new Map(texts.map(([id]) => [id, new Map()]));
+  const out = new Map(texts.map(([id]) => [id, new Map(sure.get(id))]));
   let byOsm = 0, filled = 0, missing = 0;
   for (const s of all.values()) {
-    if (s.p && s.p === s.given) continue;
+    if ((s.p && s.p === s.given) || sure.get(s.id).has(s.sid)) continue;
     if (s.p) { out.get(s.id).set(s.sid, s.p); if (s.osm) byOsm++; else filled++; continue; }
     if (s.given) out.get(s.id).set(s.sid, null);
     else { missing++; if (process.env.GEO_DEBUG && missing < 25) console.log('  bez polohy:', s.name); }
@@ -765,6 +778,7 @@ async function main() {
   if (!config) throw new Error(`neznámý region ${regionId}`);
   const out = opt('out') ?? join(root, 'data', 'tt');
   const feeds = [];
+  const places = loadPlaces(root), known = new Map(); // ručně ověřené polohy
   const stopTexts = []; // zdroje s geoFill: texty stops.txt (doplnění chybějících souřadnic)
   const routeIds = new Map(); // zdroj -> route_id (pro onlyMissingFrom)
   const lineNames = new Map(); // zdroj -> čísla linek (pro skipLinesOf)
@@ -779,7 +793,8 @@ async function main() {
     else src = pickSource(feed, process.env);
     const buf = local ? await readFile(path) : src[0] === 'cache' ? await readFile(path) : await loadZip(...src, path);
     // tady jen to málo, co potřebují další zdroje; celý zdroj se rozbalí až v buildRegion (open)
-    const files = pickFiles(buf, feed.geoFill ? ['routes.txt', 'route_sub_agencies.txt', 'stops.txt'] : ['routes.txt', 'route_sub_agencies.txt']);
+    const files = pickFiles(buf, feed.geoFill || places?.[feed.id] ? ['routes.txt', 'route_sub_agencies.txt', 'stops.txt'] : ['routes.txt', 'route_sub_agencies.txt']);
+    if (places?.[feed.id] && !feed.geoFill) known.set(feed.id, knownPlaces(feed.id, files['stops.txt'], places));
     if (feed.geoFill) stopTexts.push([feed.id, files['stops.txt'], readGtfsZip(buf).stopTimes]);
     if (config.feeds.some((f) => f.onlyMissingFrom === feed.id)) routeIds.set(feed.id, new Set([...table(files['routes.txt'], ['route_id'])].map((r) => r.route_id)));
     if (config.feeds.some((f) => f.skipLinesOf?.feed === feed.id)) lineNames.set(feed.id, new Set([...table(files['routes.txt'], ['route_short_name'])].map((r) => r.route_short_name)));
@@ -799,8 +814,8 @@ async function main() {
   }
   const osm = stopTexts.length && osmBox && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(osmBox, join(root, 'data', 'cache', `osm-stops-${regionId}.json`))) : null;
   const geonames = stopTexts.length && osmBox ? await loadGeoNamesTowns(join(root, 'data', 'cache', `obce-${regionId}.json`)) : null;
-  const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames) : null;
-  if (fills) for (const f of feeds) f.fill = fills.get(config.feeds[feeds.indexOf(f)].id) ?? null;
+  const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames, places) : null;
+  for (const f of feeds) { const id = config.feeds[feeds.indexOf(f)].id; f.fill = fills?.get(id) ?? known.get(id) ?? null; }
   // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek
   const railNet = config.railBbox && config.feeds.some((f) => f.railShapes) && !process.env.NO_RAIL_SHAPES
     ? await loadRailNet(config.railBbox, join(root, 'data', 'cache', `rail-${regionId}.json`), { storedFile: join(root, 'config', 'rail', `rail-${regionId}.json`) }) : null;

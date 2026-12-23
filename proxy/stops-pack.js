@@ -5,8 +5,20 @@ const E = 1e5; // souřadnice na 5 desetinných míst (~1 m)
 
 const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+// totéž po znacích s pamětí: telefon při startu počítá čísla 75 tisíc uzlů
+const chars = new Map();
+function normFast(s) {
+  let out = '', gap = false;
+  for (const ch of s) {
+    let v = chars.get(ch);
+    if (v === undefined) chars.set(ch, v = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' '));
+    for (const c of v) if (c === ' ') gap = true; else { if (gap && out) out += ' '; gap = false; out += c; }
+  }
+  return out;
+}
+
 export function nodeHash(name, lat, lon) {
-  const text = `${norm(name)}|${lat.toFixed(2)}|${lon.toFixed(2)}`;
+  const text = `${normFast(name)}|${lat.toFixed(2)}|${lon.toFixed(2)}`;
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
   return 1_000_000_000 + ((h >>> 0) % 1_000_000_000);
@@ -76,13 +88,29 @@ export function packStops(data) {
 
 // Formát 2 projde beze změny (starší data na serveru, uložený seznam v telefonu).
 export function unpackStops(data) {
+  const steps = unpackSteps(data);
+  for (;;) { const { done, value } = steps.next(); if (done) return value; }
+}
+// Totéž v telefonu po kouskách: mezi nimi se stihne překreslit obrazovka a zpracovat klepnutí
+export async function unpackSlowly(data, { slice = 24, pause = () => new Promise((ok) => setTimeout(ok, 0)) } = {}) {
+  const steps = unpackSteps(data);
+  for (let from = performance.now(); ;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+    if (performance.now() - from > slice) { await pause(); from = performance.now(); }
+  }
+}
+function* unpackSteps(data) {
   if (data?.v !== 3) return data;
   const { names, prefixes, types, lineNames, c, s } = data;
   let lat = 0;
   let lon = 0;
   let num = 0;
   let at = 0;
-  const nodes = c.name.map((name, i) => {
+  const nodes = [];
+  for (let i = 0; i < c.name.length; i++) {
+    if (i % 250 === 249) yield;
+    const name = c.name[i];
     lat += c.lat[i];
     lon += c.lon[i];
     const posts = [];
@@ -97,7 +125,7 @@ export function unpackStops(data) {
     const k = c.k[i];
     const node = { id: Array.isArray(k) ? k[0] : nodeHash(names[name], posts[k].a[0], posts[k].a[1]), n: names[name], lat: lat / E, lon: lon / E, s: posts, ...(c.extra[i] || {}) };
     if (c.lines[i].length) node.l = c.lines[i].map((l) => lineNames[l]);
-    return node;
-  });
+    nodes.push(node);
+  }
   return { v: 2, region: data.region, nodes, lines: data.lines };
 }

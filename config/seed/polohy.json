@@ -1,0 +1,20 @@
+{
+  "_": "Ručně ověřené polohy zastávek, které má zdroj špatně nebo je bez polohy nenajde ani OSM, ani seznam obcí. zdroj -> { stop_id: [název ve zdroji, šířka, délka, odkud to víme, 1?] }. Platí jen, dokud sedí i název (ID se může přečíslovat). Pátá položka 1 = sloupek nepatří do stanice, ke které ho zdroj řadí (dvě obce pod jedním číslem). Na nové případy upozorní scripts/check-places.mjs.",
+  "cz-jdf": {
+    "jdf:stop:7109:unspecified": ["Mikulovice,ObÚ", 48.95672, 16.09529, "Mikulovice u Znojma (jede se z Plavče 6 min a na náměstí 2 min); sloupky est:1 a est:2 téhož čísla opravdu patří Mikulovicím u Jeseníku; střed obce z OSM", 1]
+  },
+  "cz-jdf-rest": {
+    "jdf:stop:7109:unspecified": ["Mikulovice,ObÚ", 48.95672, 16.09529, "totéž", 1]
+  },
+  "sk-arriva-nitra": {
+    "S-a4e10747": ["Podhorany,,rázc.", 48.39054, 18.1021, "Podhorany u Nitry (Sokolníky, rázcestie v OSM); seznam obcí zná jen Podhorany u Kežmarku"],
+    "S-8bb7f7a9": ["Podhorany,,ZŠ", 48.38569, 18.10782, "OSM: Podhorany, Sokolníky, ZŠ"],
+    "S-797248d0": ["Podhorany,,Jednota", 48.3843, 18.11203, "OSM: Podhorany, Sokolníky, Jednota"],
+    "S-5c54fc93": ["Podhorany,,pri kríži", 48.37819, 18.1202, "OSM: Podhorany, Mechenice, pri kríži"],
+    "S-571c7443": ["Podhorany,,konečná", 48.37473, 18.12426, "OSM: Podhorany, Mechenice, konečná"]
+  },
+  "sk-sad-presov": {
+    "S-baed3d9b": ["Rovné, OcÚ", 49.28166, 21.51796, "Rovné u Svidníka (jede se z Cerniny), zdroj má Rovné u Humenného; střed obce z GeoNames"],
+    "S-59aed5c0": ["Rovné,,kaplnka", 49.28166, 21.51796, "totéž, střed obce"]
+  }
+}

@@ -159,7 +159,7 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     if (known !== undefined) { stopIdx.set(s.stop_id, known); continue; }
     const fix = fill?.get(s.stop_id);
     if (fix === null) continue; // poloha ze zdroje nesedí s řádem (geoFill)
-    if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; }
+    if (fix) { s.stop_lat = fix[0]; s.stop_lon = fix[1]; if (fix[2]) s.parent_station = ''; } // fix[2]: sloupek patří jiné obci než stanice zdroje
     if (GEO_FILL.has(id) && !(Number(s.stop_lat) > 40 && Number(s.stop_lon) > 10)) continue; // bez polohy a bez města se nepoužije
     stopIdx.set(s.stop_id, stops.length);
     stops.push({ id: idPrefix + s.stop_id, name: withoutPlatform(GEO_FILL.has(id) ? s.stop_name.replace(/,,\s*/, ', ') : s.stop_name), lat: +s.stop_lat, lon: +s.stop_lon, node: s.parent_station, feed });

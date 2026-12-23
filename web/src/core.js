@@ -38,7 +38,7 @@ export function renameNode(node, dutch) {
   for (const p of node.x ?? []) if (p[2] === from) p[2] = to;
   for (const s of node.s) if (s.n === from) s.n = to;
   node.o = [...new Set([...(node.o ?? []), from])].filter((x) => x !== to);
-  delete node._search;
+  forgetSearch(node);
   return true;
 }
 
@@ -57,6 +57,8 @@ export function nodeNearest(node, lat, lon) {
 export function nearestNodes(nodes, lat, lon, k = 4) {
   const best = [];
   for (const node of nodes) {
+    // už rozdíl zeměpisných šířek je dál než nejhorší z vybraných: vzdálenost se nemusí počítat
+    if (best.length === k && !node.x && Math.abs(node.lat - lat) * 111_000 > best[k - 1].dist) continue;
     const { dist, name } = nodeNearest(node, lat, lon);
     if (best.length < k || dist < best[best.length - 1].dist) {
       best.push({ node, dist, name });
@@ -119,6 +121,8 @@ export function searchLines(lines, query, limit = 8) {
 // Druhy dopravy v uzlu, seřazené od „největší“ (pro ikony ve výsledcích hledání a důležitost uzlu).
 const KIND_ORDER = ['train', 'metro', 'tram', 'trolleybus', 'bus', 'ferry', 'funicular'];
 export function nodeKinds(node) {
+  const only = kindOf(node.s[0]?.t);
+  if (node.s.length && node.s.every((s) => s.t === node.s[0].t)) return [only]; // skoro všechny zastávky
   const set = new Set(node.s.map((s) => kindOf(s.t)));
   return KIND_ORDER.filter((k) => set.has(k)).concat([...set].filter((k) => !KIND_ORDER.includes(k)));
 }
@@ -131,11 +135,34 @@ export function nodeKinds(node) {
 //   - slova druhu dopravy (vlak, nádraží, metro, tram, bus, …) splní i uzel, který ten druh dopravy má
 //   - výsledky se řadí podle shody názvu, pak podle důležitosti uzlu (vlak, metro, počet sloupků)
 
-const ABBR = [
-  [/\bhl n\b/g, 'hlavni nadrazi'], [/\bnadr\b/g, 'nadrazi'], [/\bnam\b/g, 'namesti'], [/\bzel\b/g, 'zeleznicni'],
-  [/\bzast\b/g, 'zastavka'], [/\baut\b/g, 'autobusove'], [/\bsidl\b/g, 'sidliste'], [/\bn\b/g, 'nad'],
-];
-const expand = (s) => ABBR.reduce((x, [re, to]) => x.replace(re, to), s);
+const ABBR = new Map([['nadr', 'nadrazi'], ['nam', 'namesti'], ['zel', 'zeleznicni'], ['zast', 'zastavka'], ['aut', 'autobusove'], ['sidl', 'sidliste'], ['n', 'nad']]);
+const expandWords = (words) => {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === 'hl' && words[i + 1] === 'n') { out.push('hlavni', 'nadrazi'); i++; } else out.push(ABBR.get(words[i]) ?? words[i]);
+  }
+  return out;
+};
+const expand = (s) => expandWords(s.split(' ')).join(' ');
+
+// Totéž co normalize, ale po slovech s pamětí: názvů je 75 tisíc a slova se v nich opakují (rejstřík hledání se staví na telefonu).
+const wordMemo = new Map();
+const PLAIN = /^[a-z0-9]+$/;
+const lastNames = new Map(); // tentýž název se hned po sobě ptá víckrát (obec, rejstřík, stejně pojmenované sloupky)
+export function normWords(s) {
+  const known = lastNames.get(s);
+  if (known) return known;
+  const out = [];
+  for (const raw of String(s).split(/[^\p{L}\p{N}\p{M}]+/u)) {
+    if (!raw) continue;
+    let w = wordMemo.get(raw);
+    if (w === undefined) wordMemo.set(raw, w = PLAIN.test(raw) ? raw : normalize(raw));
+    if (w) out.push(w);
+  }
+  if (lastNames.size > 400) lastNames.clear();
+  lastNames.set(s, out);
+  return out;
+}
 
 // slovo dotazu -> druhy dopravy, které ho splní (stačí začátek slova, aspoň 3 znaky)
 const KIND_WORDS = [
@@ -150,15 +177,73 @@ function kindsForWord(w) {
   return null;
 }
 
+// Hledání stojí na rejstříku: každá zastávka má svá slova (node._search) a celý seznam zastávek obrácený rejstřík slovo -> zastávky.
+// Dřív se při každém písmenu procházely všechny zastávky a první písmeno čekalo na stavbu (23. 12.: 5 s na telefonu); teď se staví předem (warmSearch).
+let searchVersion = 0; // změna názvu nebo obce zneplatní rejstříky
+export function forgetSearch(node) { if (node._search) { delete node._search; searchVersion++; } }
+
 function searchIndex(node) {
   if (node._search) return node._search;
-  const names = [...new Set([node.n, ...(node.o ?? []), ...(node.x ?? []).map((p) => p[2]), ...node.s.map((s) => s.n).filter(Boolean)])];
-  const parts = (node.x ?? [[node.lat, node.lon, node.n]]).map(([lat, lon, name]) => ({ lat, lon, name, key: expand(normalize(name)) }));
-  const words = new Set(expand(normalize(`${names.join(' ')} ${node.m ?? ''} ${node.ok ?? ''}`)).split(' ').filter(Boolean));
-  const kinds = nodeKinds(node);
+  const words = []; // jen pár slov: pole je rychlejší než Set
+  const add = (name) => { const list = expandWords(normWords(name)); for (const w of list) if (!words.includes(w)) words.push(w); return list; };
+  const kinds = nodeKinds(node), own = add(node.n).join(' ');
+  if (node.o) for (const n of node.o) add(n);
+  let last = node.n;
+  for (const s of node.s) if (s.n && s.n !== last) add(last = s.n);
+  // ulice v závorce („Hlavní nádraží (ul.Bolzanova)“) patří ke sloupku, ne k názvu místa: ve výsledku jen „Hlavní nádraží“ a město
+  const bare = (name) => (name.includes('(') ? name.replace(/\s*\((?:v\s*)?ul\.[^)]*\)\s*$/i, '') || name : name);
+  const placeKey = (name) => normWords(node.m || (name.includes('(') ? name.replace(/\s*\([^)]*\)\s*$/, '') : name).split(',')[0]).join(' ');
+  const part = (lat, lon, name) => { const shown = bare(name); return { lat, lon, name, key: name === node.n ? own : add(name).join(' '), shown, place: placeKey(shown), country: countryOf(node.s[0]?.g[0] ?? '', { lat, lon }) ?? undefined }; };
+  const parts = node.x ? node.x.map(([lat, lon, name]) => part(lat, lon, name)) : [part(node.lat, node.lon, node.n)];
+  if (node.m) add(node.m);
+  if (node.ok) add(node.ok);
   const weight = (kinds.includes('train') ? 40 : 0) + (kinds.includes('metro') ? 30 : 0) + Math.min(node.s.length, 20);
-  node._search = { parts, words: [...words], kinds, weight };
+  node._search = { parts, words, kinds, weight };
   return node._search;
+}
+
+const lists = new WeakMap(); // seznam zastávek -> { version, words, kinds, towns, ids }
+function listIndex(nodes) {
+  let ix = lists.get(nodes);
+  if (ix?.version === searchVersion && ix.size === nodes.length) return ix;
+  ix = { version: searchVersion, size: nodes.length, words: new Map(), kinds: new Map(), towns: null, ids: null };
+  const put = (map, k, i) => { const l = map.get(k); if (l) l.push(i); else map.set(k, [i]); };
+  for (let i = 0; i < nodes.length; i++) {
+    const s = searchIndex(nodes[i]);
+    for (const w of s.words) put(ix.words, w, i);
+    for (const k of s.kinds) put(ix.kinds, k, i);
+  }
+  lists.set(nodes, ix);
+  return ix;
+}
+// Připraví zastávky po kouskách (8–40 ms) v klidu po startu: before(část) jim doplní obec, pak rejstřík; ať se appka nezasekne a nečeká první písmeno.
+// idle(fn) = zavolej, až bude volno; live() = platí ještě tenhle seznam? done() = hotovo.
+export function warmSearch(nodes, { idle, before = () => {}, live = () => true, done = () => {}, slice = () => 8 }) {
+  let i = 0;
+  const run = (deadline) => {
+    if (!live()) return;
+    if (i >= nodes.length) { listIndex(nodes); done(); return; }
+    const until = performance.now() + Math.max(slice(), Math.min(40, deadline?.timeRemaining?.() ?? 0)); // když je opravdu klid, větší kousek
+    while (i < nodes.length && performance.now() < until) { const part = nodes.slice(i, i += 100); before(part); part.forEach(searchIndex); }
+    idle(run);
+  };
+  idle(run);
+}
+export const searchReady = (nodes) => lists.has(nodes);
+// Zastávky obce: obec v datech, jinak část názvu před čárkou, nebo celý název (nádraží se často jmenuje jen obcí)
+export const townOfNode = (n) => n.m || (n.n.includes(',') ? n.n.split(',')[0] : null);
+export function nodesInTown(nodes, town) {
+  const ix = listIndex(nodes);
+  if (!ix.towns) {
+    ix.towns = new Map();
+    for (const n of nodes) for (const k of new Set([townOfNode(n), n.m ? null : n.n])) if (k) { const l = ix.towns.get(k); if (l) l.push(n); else ix.towns.set(k, [n]); }
+  }
+  return ix.towns.get(town) ?? [];
+}
+export function nodeById(nodes, id) {
+  const ix = listIndex(nodes);
+  ix.ids ??= new Map(nodes.map((n) => [String(n.id), n]));
+  return ix.ids.get(String(id)) ?? null;
 }
 
 // Stejné místo ve víc státech: zásahy dostanou country. Vrací Map(místo -> stát, který jde napřed): jezdí-li do jednoho vlak a do druhého ne
@@ -169,8 +254,8 @@ function markCountries(hits, near) {
   const places = new Map(); // místo -> Map(stát -> { n, dist })
   const home = near && countryAt(near);
   for (const h of hits) {
-    h.place = normalize(h.node.m || h.name.replace(/\s*\([^)]*\)\s*$/, '').split(',')[0]);
-    h.country = countryOf(h.node.s[0]?.g[0] ?? '', h);
+    h.place = h.part.place;
+    h.country = h.part.country;
     if (!h.country) continue;
     const by = places.get(h.place) ?? places.set(h.place, new Map()).get(h.place);
     const c = by.get(h.country) ?? by.set(h.country, { n: 0, train: false, dist: Infinity }).get(h.country);
@@ -202,33 +287,50 @@ export function searchNodes(nodes, query, { limit = 12, near = null } = {}) {
   const nameTokens = tokens.filter((w) => !kindsForWord(w));
   const qExp = expand((nameTokens.length ? nameTokens : tokens).join(' '));
   const first = (nameTokens.length ? nameTokens : tokens)[0];
-  const hits = [];
-  for (const node of nodes) {
-    const ix = searchIndex(node);
-    const ok = tokens.every((w) => {
-      if (ix.words.some((x) => x.startsWith(w))) return true;
-      const kinds = kindsForWord(w);
-      return Boolean(kinds && kinds.some((k) => ix.kinds.includes(k)));
-    });
-    if (!ok) continue;
+  const all = listIndex(nodes), hits = [];
+  // zastávky, které mají slovo na každé slovo dotazu; seen[i] = kolik slov dotazu už zastávka splnila
+  const seen = new Uint8Array(nodes.length);
+  tokens.slice(0, 250).forEach((w, k) => {
+    const mark = (list) => { for (const i of list) if (seen[i] === k) seen[i] = k + 1; };
+    for (const [word, list] of all.words) if (word.startsWith(w)) mark(list);
+    for (const kind of kindsForWord(w) ?? []) mark(all.kinds.get(kind) ?? []);
+  });
+  const need = Math.min(tokens.length, 250), groups = [new Map(), new Map(), new Map(), new Map()];
+  for (let i = 0; i < nodes.length; i++) {
+    if (seen[i] !== need) continue;
+    const node = nodes[i], ix = node._search;
     // nejlépe odpovídající část uzlu (u uzlu s víc názvy dá název v záhlaví a místo špendlíku)
-    let best = null;
-    for (const part of ix.parts) {
-      const rank = part.key === qExp ? 0 : part.key.startsWith(qExp) ? 1 : part.key.startsWith(first) ? 2 : 3;
-      if (!best || rank < best.rank) best = { rank, part };
+    let part = null, rank = 9;
+    for (const p of ix.parts) {
+      const r = p.key === qExp ? 0 : p.key.startsWith(qExp) ? 1 : p.key.startsWith(first) ? 2 : 3;
+      if (r < rank) { rank = r; part = p; }
     }
-    // ulice v závorce („Hlavní nádraží (ul.Bolzanova)“) patří ke sloupku, ne k názvu místa: ve výsledku jen „Hlavní nádraží“ a město
-    hits.push({ node, name: best.part.name.replace(/\s*\((?:v\s*)?ul\.[^)]*\)\s*$/i, '') || best.part.name, lat: best.part.lat, lon: best.part.lon, kinds: ix.kinds, rank: best.rank, weight: ix.weight, key: best.part.key });
+    hits.push({ node, name: part.shown, lat: part.lat, lon: part.lon, kinds: ix.kinds, rank, weight: ix.weight, key: part.key, part });
+    // Stejný název (po zjednodušení) tvoří skupinu: ta se řadí podle nejdůležitějšího uzlu (velké nádraží nezapadne pod blízkou
+    // zastávku podobného názvu), uvnitř skupiny podle vzdálenosti od near; bez near podle důležitosti.
+    const g = groups[rank], was = g.get(part.key);
+    if (was === undefined || was < ix.weight) g.set(part.key, ix.weight);
   }
-  // Stejný název (po zjednodušení) tvoří skupinu: ta se řadí podle nejdůležitějšího uzlu (velké nádraží nezapadne pod blízkou
-  // zastávku podobného názvu), uvnitř skupiny podle vzdálenosti od near; bez near podle důležitosti.
-  const groupWeight = new Map();
-  for (const h of hits) { const k = `${h.rank}|${h.key}`; groupWeight.set(k, Math.max(groupWeight.get(k) ?? 0, h.weight)); }
   if (near) for (const h of hits) h.dist = distance(near.lat, near.lon, h.lat, h.lon);
+  for (const h of hits) h.group = groups[h.rank].get(h.key);
   const lead = markCountries(hits, near);
-  hits.sort((a, b) => a.rank - b.rank || groupWeight.get(`${b.rank}|${b.key}`) - groupWeight.get(`${a.rank}|${a.key}`) || a.name.length - b.name.length
-    || a.key.localeCompare(b.key) || (b.country && b.country === lead.get(b.place)) - (a.country && a.country === lead.get(a.place)) || (near ? a.dist - b.dist : 0) || b.weight - a.weight || a.name.localeCompare(b.name, 'cs'));
-  return { hits: hits.slice(0, limit).map(({ rank, weight, key, dist, place, ...h }) => h), total: hits.length };
+  const order = (a, b) => a.rank - b.rank || b.group - a.group || a.name.length - b.name.length
+    || byKey.compare(a.key, b.key) || (b.country && b.country === lead.get(b.place)) - (a.country && a.country === lead.get(a.place)) || (near ? a.dist - b.dist : 0) || b.weight - a.weight || byName.compare(a.name, b.name);
+  return { hits: best(hits, limit, order).map(({ rank, weight, key, dist, place, part, group, ...h }) => h), total: hits.length };
+}
+const byKey = new Intl.Collator(), byName = new Intl.Collator('cs');
+// Prvních `limit` v pořadí `order` (stejně jako sort + slice, jen bez řazení tisíců dalších: jedno písmeno najde i 20 tisíc zastávek)
+function best(list, limit, order) {
+  if (limit > 200 || list.length <= limit) return list.sort(order).slice(0, limit);
+  const top = [];
+  for (const h of list) {
+    if (top.length === limit && order(h, top[limit - 1]) >= 0) continue;
+    let i = top.length;
+    while (i > 0 && order(h, top[i - 1]) < 0) i--;
+    top.splice(i, 0, h);
+    if (top.length > limit) top.pop();
+  }
+  return top;
 }
 
 // "Kladno,Sítná" s obcí Kladno -> { title: "Sítná", town: "Kladno" }; název bez obce zůstane celý.
