@@ -28,7 +28,7 @@ import { czechName } from '../proxy/timetable/names.js';
 import { shapePath } from '../proxy/polyline.js';
 import { createHash } from 'node:crypto';
 import { runIndex, trainIndex } from '../proxy/timetable/runs.js';
-import { loadOsmStops, loadGeoNamesTowns, townFuzzy, namesakes, osmIndex, osmLocate, norm } from './osm-stops.mjs';
+import { loadOsmStops, loadGeoNamesTowns, townFuzzy, namesakes, osmIndex, osmLocate, registerIndex, registerLocate, norm } from './osm-stops.mjs';
 import { loadRailNet, railShape } from './rail-shapes.mjs';
 import { appStops, fixPlaces, mergeBase } from './app-stops.mjs';
 import { packStops } from '../proxy/stops-pack.js';
@@ -622,7 +622,10 @@ export function knownPlaces(id, stopsText, list) {
 }
 export const loadPlaces = (root) => { const f = join(root, 'config', 'seed', 'polohy.json'); return existsSync(f) ? JSON.parse(readSync(f, 'utf8')) : null; };
 
-export function geoFill(texts, osm = null, geonames = null, places0 = null) {
+// Oficiální registr zastávek (jen Slovensko)
+export const loadRegister = (root, region) => { const f = join(root, 'config', 'seed', `iscp-${region}.json`); return existsSync(f) ? registerIndex(JSON.parse(readSync(f, 'utf8'))) : null; };
+
+export function geoFill(texts, osm = null, geonames = null, places0 = null, register = null) {
   const ok = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a > 40 && b > 10;
   const key = (name) => norm(String(name).split(',')[0]);
   const med = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
@@ -664,14 +667,17 @@ export function geoFill(texts, osm = null, geonames = null, places0 = null) {
     if (geonames && !gn.length) gn = fuzzy.get(k) ?? fuzzy.set(k, townFuzzy(geonames, k)).get(k);
     return [...own, ...gn.filter((g) => !own.some((c) => KM(c, g) < SAME_TOWN_KM / 2)).map((g) => [g[0], g[1]])];
   };
-  const places = (s) => (s.places ??= centers(s).map((c) => { const o = osm && osmLocate(osm, s.name, c); return { p: o ?? c, osm: Boolean(o) }; }));
+  const places = (s) => (s.places ??= centers(s).map((c) => {
+    const r = register && !s.noRegister ? registerLocate(register, s.name, c) : null, o = r ?? (osm && osmLocate(osm, s.name, c));
+    return { p: o ?? c, osm: Boolean(o), reg: Boolean(r) };
+  }));
   // jak moc se vzdálenosti k sousedům liší od toho, co se za tu dobu obvykle ujede (45 km/h); nedojezdné hodně
   const cost = (s, p) => { const l = legs(s); return l.reduce((sum, [o, min]) => { const km = KM(p, o.p); return sum + Math.abs(Math.log((km + 3) / (min * 0.75 + 3))) + (excess(km, min) > 0 ? 10 : 0); }, 0) / (l.length || 1); };
   const choose = (s) => {
     const list = places(s);
     let best = list[0] ?? null;
     if (list.length > 1 && legs(s).length) for (const c of list) if (cost(s, c.p) < cost(s, best.p) - 0.05) best = c;
-    s.p = best?.p ?? null; s.osm = best?.osm ?? false;
+    s.p = best?.p ?? null; s.osm = best?.osm ?? false; s.reg = best?.reg ?? false;
   };
   const free = [...all.values()].filter((s) => !s.given);
   const settle = () => {
@@ -691,6 +697,34 @@ export function geoFill(texts, osm = null, geonames = null, places0 = null) {
   const wrong = [...all.values()].filter((s) => s.given && lost(s) && centers(s).some((c) => !far(s, c)));
   for (const s of wrong) { s.bad = true; free.push(s); }
   if (wrong.length) { for (const s of free) s.places = null; settle(); }
+  // registr má v GPS i chyby: co z něj nesedí s řádem, zkusí se bez něj
+  const typo = free.filter((s) => s.reg && s.p && lost(s));
+  if (typo.length) { for (const s of typo) s.noRegister = true; for (const s of free) s.places = null; settle(); }
+  // zdroj polohu má, ale registr sedí s jízdními dobami zřetelně líp (převod z cp.sk dává i střed obce nebo jinou část obce)
+  let better = 0;
+  if (register) for (const s of all.values()) {
+    if (!s.given || s.bad || s.p !== s.given || sure.get(s.id).has(s.sid) || !legs(s).length) continue;
+    const r = registerLocate(register, s.name, s.given);
+    if (r && KM(r, s.given) > 0.7 && far(s, r) <= far(s) && cost(s, r) < cost(s, s.given) - 0.1) { s.p = r; s.osm = true; better++; }
+  }
+  // Odhadnutá poloha (střed obce, podobné jméno v OSM), ke které by se jelo nad 90 km/h: vezme se jiná možnost, a když žádná nesedí,
+  // bod mezi sousedními zastávkami podle jízdních dob (zastávka na okraji obce bývá od jejího středu i 5 km).
+  const rush = (s, p) => legs(s).filter(([o, min]) => { const km = KM(p, o.p); return km > 2 && km / Math.max(1.5, min) > 1.5; }).length;
+  const between = (s) => {
+    const l = legs(s).sort((a, b) => a[1] - b[1]).slice(0, 4);
+    if (l.length < 2) return null;
+    const w = l.map(([, min]) => 1 / Math.max(0.5, min)), sum = w.reduce((a, b) => a + b, 0);
+    return [0, 1].map((i) => l.reduce((a, [o], k) => a + o.p[i] * w[k], 0) / sum);
+  };
+  const moved = new Set();
+  for (let i = 0; i < 4; i++) for (const s of free) {
+    if (!s.p || sure.get(s.id).has(s.sid)) continue;
+    const now = rush(s, s.p), n = legs(s).length;
+    if (!now || (s.reg && (n < 2 || now < n))) continue; // registru se věří, dokud nesedí s žádným sousedem
+    const mid = between(s), list = [...places(s).map((c) => c.p), ...centers(s), ...(mid ? [mid] : [])];
+    const best = list.map((p) => [rush(s, p), cost(s, p), p]).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
+    if (best && best[0] < (s.reg ? 1 : now)) { s.p = best[2]; moved.add(s); }
+  }
   // co pořád nesedí, o polohu přijde (od nejhoršího; sousedé se pak posuzují bez ní)
   let dropped = 0;
   for (;;) {
@@ -708,7 +742,7 @@ export function geoFill(texts, osm = null, geonames = null, places0 = null) {
     if (s.given) out.get(s.id).set(s.sid, null);
     else { missing++; if (process.env.GEO_DEBUG && missing < 25) console.log('  bez polohy:', s.name); }
   }
-  console.log(`geoFill: ${byOsm} zastávek bez polohy nalezeno v OSM, ${filled} dostalo střed obce, ${missing} zůstává bez polohy; ${wrong.length} mělo ve zdroji polohu jiné obce, ${dropped} s řádem nesedí a vynechají se`);
+  console.log(`geoFill: ${byOsm} zastávek bez polohy nalezeno v registru nebo OSM${register ? ` (${better} opraveno registrem, ${moved.size} podle jízdních dob)` : ''}, ${filled} dostalo střed obce, ${missing} zůstává bez polohy; ${wrong.length} mělo ve zdroji polohu jiné obce, ${dropped} s řádem nesedí a vynechají se`);
   return out;
 }
 
@@ -814,7 +848,7 @@ async function main() {
   }
   const osm = stopTexts.length && osmBox && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(osmBox, join(root, 'data', 'cache', `osm-stops-${regionId}.json`))) : null;
   const geonames = stopTexts.length && osmBox ? await loadGeoNamesTowns(join(root, 'data', 'cache', `obce-${regionId}.json`)) : null;
-  const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames, places) : null;
+  const fills = stopTexts.length ? geoFill(stopTexts, osm, geonames, places, loadRegister(root, regionId)) : null;
   for (const f of feeds) { const id = config.feeds[feeds.indexOf(f)].id; f.fill = fills?.get(id) ?? known.get(id) ?? null; }
   // koleje z OSM pro vlaky bez tvarů (config: railShapes u zdroje, railBbox u regionu); bez nich zůstanou spojnice zastávek
   const railNet = config.railBbox && config.feeds.some((f) => f.railShapes) && !process.env.NO_RAIL_SHAPES

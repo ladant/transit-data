@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { createSearch } from '../proxy/search/service.js';
 import { NETWORKS, MERGED_DATA } from '../proxy/countries.js';
 import { checkPlaces } from './check-places.mjs';
-import { geoFill, knownPlaces, loadPlaces, readGtfsZip } from './build-timetable.mjs';
+import { geoFill, knownPlaces, loadPlaces, loadRegister, readGtfsZip } from './build-timetable.mjs';
 import { loadOsmStops, osmIndex, loadGeoNamesTowns } from './osm-stops.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -46,7 +46,7 @@ async function loadFills(zips, config) {
     const box = cfg.osmStops;
     const osm = box && !process.env.NO_OSM_STOPS ? osmIndex(await loadOsmStops(box, join(root, 'data', 'cache', `osm-stops-${region}.json`)).catch(() => [])) : null;
     const geonames = box ? await loadGeoNamesTowns(join(root, 'data', 'cache', `obce-${region}.json`)).catch(() => null) : null;
-    maps.push(geoFill(texts, osm, geonames, places));
+    maps.push(geoFill(texts, osm, geonames, places, loadRegister(root, region)));
   }
   const done = new Set(maps.flatMap((m) => [...m.keys()]));
   for (const z of zips) { const id = basename(z, '.zip'); if (places?.[id] && !done.has(id)) maps.push(new Map([[id, knownPlaces(id, readGtfsZip(readFileSync(z)).files['stops.txt'] ?? '', places)]])); }

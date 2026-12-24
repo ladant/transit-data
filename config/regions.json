@@ -241,6 +241,7 @@
       {"id":"sk-arriva-nove-zamky","url":"https://transiq.xhyrom.dev/gtfs/sk/arriva-nove-zamky-as.zip","prefix":"sk:arriva-nove-zamky:","node":"nameGeo","geoFill":true,"attribution":"ARRIVA Nové Zámky (via transiq, portal.cp.sk)"},
       {"id":"sk-arriva-trnava","url":"https://transiq.xhyrom.dev/gtfs/sk/arriva-trnava-as.zip","prefix":"sk:arriva-trnava:","node":"nameGeo","geoFill":true,"attribution":"ARRIVA Trnava (via transiq, portal.cp.sk)"},
       {"id":"sk-daka","url":"https://transiq.xhyrom.dev/gtfs/sk/cestovna-kancelaria-daka.zip","prefix":"sk:daka:","node":"nameGeo","geoFill":true,"attribution":"DAKA (via transiq, portal.cp.sk)"},
+      {"id":"sk-eurobus","url":"https://transiq.xhyrom.dev/gtfs/sk/eurobus-as.zip","prefix":"sk:eurobus:","node":"nameGeo","geoFill":true,"attribution":"eurobus (via transiq, portal.cp.sk)"},
       {"id":"sk-regiojet","url":"https://transiq.xhyrom.dev/gtfs/sk/regiojet-as.zip","prefix":"sk:regiojet:","node":"nameGeo","geoFill":true,"attribution":"RegioJet (via transiq, portal.cp.sk)"},
       {"id":"sk-sad-dunajska-streda","url":"https://transiq.xhyrom.dev/gtfs/sk/sad-dunajska-streda-as.zip","prefix":"sk:sad-dunajska-streda:","node":"nameGeo","geoFill":true,"attribution":"SAD Dunajská Streda (via transiq, portal.cp.sk)"},
       {"id":"sk-sad-humenne","url":"https://transiq.xhyrom.dev/gtfs/sk/sad-humenne-as.zip","prefix":"sk:sad-humenne:","node":"nameGeo","geoFill":true,"attribution":"SAD Humenné (via transiq, portal.cp.sk)"},

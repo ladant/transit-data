@@ -78,6 +78,25 @@ export function osmLocate(grid, name, center, maxKm = 8) {
   return best?.p ?? null;
 }
 
+// Registr ISCP (config/seed/iscp-sk.json, scripts/iscp-stops.mjs) pro hledání: Map(normalizovaná obec -> [[tokeny místa, lat, lon]…])
+export const registerIndex = (json) => { const out = new Map(); for (const [town, list] of Object.entries(json ?? {})) out.set(norm(town), list.map(([place, lat, lon]) => [norm(place).split(' ').filter(Boolean), lat, lon])); return out; };
+
+// Poloha zastávky v registru: jen v téže obci (i zkrácené: „Moldava n.Bodvou“), do maxKm od jejího středu; přesný název má přednost před podobným.
+export function registerLocate(reg, name, center, maxKm = 12) {
+  const [town, ...rest] = String(name).split(',').map(norm).filter(Boolean);
+  if (!reg || !town || !center) return null;
+  const qs = rest.join(' ').split(' ').filter(Boolean), tt = town.split(' ');
+  const lists = reg.has(town) ? [reg.get(town)] : [...reg].filter(([k]) => { const o = k.split(' '); return o.length === tt.length && tt.every((t, i) => o[i].startsWith(t) || (t.length >= 3 && t.startsWith(o[i]))); }).map(([, l]) => l);
+  let best = null;
+  for (const [os, lat, lon] of lists.flat()) {
+    const exact = os.join(' ') === qs.join(' ');
+    if (!exact && !(qs.length && os.length === qs.length && qs.every((q) => os.some((o) => tokenFit(q, o))))) continue;
+    const d = Math.hypot((lat - center[0]) * 111.3, (lon - center[1]) * 111.3 * Math.cos(lat * Math.PI / 180)) + (exact ? 0 : 1000);
+    if (d % 1000 <= maxKm && (!best || d < best.d)) best = { d, p: [lat, lon] };
+  }
+  return best?.p ?? null;
+}
+
 // Záznam GeoNames nese všechny obce téhož jména za sebou (lat, lon, obyvatel, lat, lon, obyvatel, …), největší první.
 export const namesakes = (v) => { const out = []; for (let i = 0; i + 2 < (v?.length ?? 0); i += 3) out.push([v[i], v[i + 1], v[i + 2]]); return out; };
 

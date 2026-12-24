@@ -13,6 +13,13 @@
     "S-5c54fc93": ["Podhorany,,pri kríži", 48.37819, 18.1202, "OSM: Podhorany, Mechenice, pri kríži"],
     "S-571c7443": ["Podhorany,,konečná", 48.37473, 18.12426, "OSM: Podhorany, Mechenice, konečná"]
   },
+  "sk-eurobus": {
+    "S-08c449d7": ["Košice,,Valcovne NSSK", 48.63334, 21.1949, "OSM: Valcovne NIPPON STEEL (NSSK = Nippon Steel, dřív U. S. Steel); bez toho střed Košic, 11 km vedle"],
+    "S-8ae34260": ["Košice,,Vstupný areál NSSK", 48.6228, 21.19255, "OSM: Vstupný areál NIPPON STEEL"],
+    "S-84f07e83": ["Košice,,Vrátnica 4 NSSK", 48.62998, 21.21777, "OSM: Vrátnica 4 NIPPON STEEL"],
+    "S-d53835c2": ["Košice,,Vrátnica 1 NSSK", 48.61613, 21.17964, "OSM: brána Vrátnica 1 U.S.Steel"],
+    "S-84f0c08d": ["Nižný Lánec,,rázcestie", 48.53628, 21.11041, "střed obce Nižný Lánec z OSM (jede se 2 min od kostela i z Vyšného Lánce)"]
+  },
   "sk-sad-presov": {
     "S-baed3d9b": ["Rovné, OcÚ", 49.28166, 21.51796, "Rovné u Svidníka (jede se z Cerniny), zdroj má Rovné u Humenného; střed obce z GeoNames"],
     "S-59aed5c0": ["Rovné,,kaplnka", 49.28166, 21.51796, "totéž, střed obce"]
