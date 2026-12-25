@@ -19,6 +19,7 @@ export const DAY = 86_400;
 // Stavba po spojích (bez objektů na spoj): builder.addTrip(...) a nakonec builder.finish().
 // Časy spoje se ukládají jako první odjezd + „profil“ (příjezdy a odjezdy vůči prvnímu odjezdu); profily se sdílejí mezi
 // spoji (stejná linka jezdí po celý den stejně dlouho), takže na spoj zbývá jen odjezd, odkaz na profil a kalendář.
+const STAY_MAX_S = 300; // delší čekání najde hledání i jako běžný přestup
 export function makeBuilder(inp) {
   const { nodes, days, services, keepIds = false } = inp; // inp.lines se jen předá do sítě
   if (days > 32) throw new Error('okno nejvýš 32 dní');
@@ -47,7 +48,42 @@ export function makeBuilder(inp) {
     nTripsIn++;
   }
 
+  // Vlak nebo tramvaj pokračuje pod jiným označením jako další spoj (through: [{ a, b, mask }], ID spojů a dny): kdo sedí, zůstane sedět. Do sítě se přidá spojená jízda (zastávky
+  // prvního i druhého), takže ji každé hledání najde jako obyčejný spoj; do výsledku ji zase rozdělí splitThrough. thru = trojice [spojená, první, druhá].
+  function join(through) {
+    const want = new Set(through.flatMap((t) => [t.a, t.b])), at = new Map(), out = [], lines = inp.lines ?? [], both = new Map();
+    for (const g of groups.values()) g.ids.forEach((id, k) => { if (want.has(id)) at.set(id, [g, k]); });
+    for (const t of through) {
+      const [A, i] = at.get(t.a) ?? [], [B, j] = at.get(t.b) ?? [];
+      if (!A || !B || A.stops.at(-1) !== B.stops[0]) continue; // vůz přejíždí na jiné stanoviště: možná se musí vystoupit, „zůstaň sedět“ se neslibuje
+      const mask = (t.mask & services[A.svc[i]] & services[B.svc[j]]) >>> 0, na = A.stops.length;
+      const time = (g, k, x, o) => g.dep0[k] + profData[g.prof[k] + 2 * x + o];
+      const end = time(A, i, na - 1, 0), wait = time(B, j, 0, 1) - end;
+      if (!mask || wait < 0 || wait > STAY_MAX_S) continue;
+      const been = new Set(A.stops.map((s) => nodes[s] ?? s));
+      if (B.stops.every((s) => been.has(nodes[s] ?? s))) continue; // tam a zpátky po stejné trati: druhým spojem se nikam dál nedostanu
+      const arr = [], dep = [];
+      for (let x = 0; x < na; x++) { arr.push(time(A, i, x, 0)); dep.push(x === na - 1 ? end : time(A, i, x, 1)); }
+      for (let x = 0; x < B.stops.length; x++) { arr.push(Math.max(end, time(B, j, x, 0))); dep.push(time(B, j, x, 1)); }
+      const flags = [...A.flags, ...B.flags];
+      flags[na - 1] &= ~1; flags[na] &= ~2; // na konečné se do spojené jízdy nenastupuje ani z ní nevystupuje, na to jsou původní spoje
+      let tag = A.tag;
+      if (A.tag !== B.tag && lines.length) { // skrytá druhá linka skryje i spojenou jízdu
+        const key = `${A.tag}|${B.tag}`;
+        tag = both.get(key);
+        if (tag === undefined) both.set(key, (tag = lines.push({ ...lines[A.tag], with: B.tag }) - 1));
+      }
+      let svc = services.lastIndexOf(mask);
+      if (svc < 0) svc = services.push(mask) - 1;
+      const wa = A.wc[i], wb = B.wc[j];
+      addTrip({ a: t.a, b: t.b }, svc, [...A.stops, ...B.stops], arr, dep, flags, null, tag, wa === wb ? wa : wa === 2 || wb === 2 ? 2 : 0);
+      out.push(t);
+    }
+    return out.length;
+  }
+
   function finish(extra = {}) {
+    const joined = keepIds && extra.through?.length ? join(extra.through) : 0;
     const nStops = nodes.length;
     const { transfers = [], far = [], change = null, defaultTransfer = 120, maxNodeSize = 40, maxWalk = 900, hop = 0, coords = null, stopWc = null } = { ...inp, ...extra };
     // spoje ve vzoru podle odjezdu; pruhy bez předjíždění (první vhodný pruh)
@@ -80,6 +116,7 @@ export function makeBuilder(inp) {
     const tripDep0 = new Int32Array(nTr), tripProf = new Int32Array(nTr);
     const tripSvc = services.length < 65536 ? new Uint16Array(nTr) : new Uint32Array(nTr);
     const tripIds = keepIds ? new Array(nTr) : null;
+    const whole = joined ? new Map() : null, thru = []; // ID -> spoj; spojené jízdy se doplní po očíslování
     const tripWc = anyWc ? new Uint8Array(Math.ceil(nTr / 4)) : null; // 2 bity na spoj
     let ps = 0, tg = 0;
     patterns.forEach(({ g, lane }, pi) => {
@@ -89,7 +126,10 @@ export function makeBuilder(inp) {
       let mx = 0;
       for (const k of lane) {
         tripDep0[tg] = g.dep0[k]; tripProf[tg] = g.prof[k]; tripSvc[tg] = g.svc[k];
-        if (keepIds) tripIds[tg] = g.ids[k];
+        if (keepIds) {
+          const id = g.ids[k];
+          if (id?.a !== undefined) { tripIds[tg] = id.a; thru.push([tg, id.a, id.b]); } else { tripIds[tg] = id; whole?.set(id, tg); }
+        }
         if (tripWc) tripWc[tg >> 2] |= g.wc[k] << ((tg & 3) * 2);
         const e = g.dep0[k] + Math.max(profData[g.prof[k] + 2 * (n - 1)], profData[g.prof[k] + 2 * (n - 1) + 1]);
         if (e > mx) mx = e;
@@ -137,6 +177,7 @@ export function makeBuilder(inp) {
       stopChange: change ? Uint16Array.from(change) : new Uint16Array(nStops), lines: inp.lines ?? [], stopNode, patTag, days, nStops, patStart, patStops, patFlags, patSeq, patTripStart, patMax, tripDep0, tripProf, tripSvc,
       prof: Int32Array.from(profData), svcMask: Uint32Array.from(services), fpStart, fpNear, fpTo, fpSec,
       ...(coords ? { lat: Float32Array.from(coords.lat), lon: Float32Array.from(coords.lon) } : {}),
+      ...(thru.length ? { thru: Int32Array.from(thru.flatMap(([g, a, b]) => [g, whole.get(a), whole.get(b)])) } : {}),
       ...(tripWc ? { tripWc } : {}), ...(stopWc ? { stopWc: Uint8Array.from(stopWc) } : {}),
     }, tripIds);
   }
@@ -161,7 +202,7 @@ export function transferNeed({ stopNode, stopChange }, a, b, walk, minChange = 0
   return Math.max(a === b ? walk : walk + WALK_SPARE, stopNode && stopNode[a] !== stopNode[b] ? Math.min(c, walk + OUTSIDE_BUFFER) : c);
 }
 
-export const SAVED = ['patStart', 'patStops', 'patFlags', 'patSeq', 'patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'svcMask', 'fpStart', 'fpNear', 'fpTo', 'fpSec', 'lat', 'lon', 'patTag', 'stopNode', 'stopChange', 'tripWc', 'stopWc'];
+export const SAVED = ['patStart', 'patStops', 'patFlags', 'patSeq', 'patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'svcMask', 'fpStart', 'fpNear', 'fpTo', 'fpSec', 'lat', 'lon', 'patTag', 'stopNode', 'stopChange', 'tripWc', 'stopWc', 'thru'];
 export function fromArrays(a, tripIds = null) {
   const { days, nStops, patStart, patStops, patFlags, patTripStart, patMax, tripDep0, tripProf, tripSvc, prof, svcMask } = a;
   const nPat = patStart.length - 1;
@@ -252,7 +293,43 @@ export function rideLeg(net, p, local, shift, i0, i1) {
     type: 'ride', trip: net.tripIds ? net.tripIds[tripIndex] : tripIndex, tripIndex, pattern: p, fromPos: i0, toPos: i1,
     from: net.patStops[ps + i0], to: net.patStops[ps + i1],
     dep: net.time(p, local, i0, 1) + DAY * shift, arr: net.time(p, local, i1, 0) + DAY * shift,
+    ...(net.thru && throughOf(net).whole.has(tripIndex) ? { at: g } : {}), // spojená jízda: spoj v živé síti, ať splitThrough zná skutečné časy
   };
+}
+
+// spojené jízdy sítě: whole = spojená -> { a, b }, next = první -> spoje, jimiž její vůz pokračuje, parts = první i druhá -> spojené
+const THROUGH = new WeakMap();
+const NONE = { whole: new Map(), next: new Map(), parts: new Map() };
+export function throughOf(net) {
+  if (!net.thru?.length) return NONE;
+  let t = THROUGH.get(net.thru);
+  if (!t) {
+    THROUGH.set(net.thru, (t = { whole: new Map(), next: new Map(), parts: new Map() }));
+    const add = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+    for (let i = 0; i < net.thru.length; i += 3) {
+      const [g, a, b] = net.thru.subarray(i, i + 3);
+      t.whole.set(g, { a, b }); add(t.next, a, b); add(t.parts, a, g); add(t.parts, b, g);
+    }
+  }
+  return t;
+}
+// ID spoje -> číslo; spojená jízda nese ID první, proto se vynechá
+export function tripIndexOf(net) {
+  const { whole } = throughOf(net), out = new Map();
+  net.tripIds.forEach((id, g) => { if (!whole.has(g)) out.set(id, g); });
+  return out;
+}
+const patternAt = (net, g) => { let p = 0, hi = net.patStart.length - 2; while (p < hi) { const m = (p + hi + 1) >>> 1; if (net.patTripStart[m] <= g) p = m; else hi = m - 1; } return p; };
+// jízda z hledání -> skutečné spoje: jeden, nebo dva za sebou (na druhém se zůstává sedět)
+export function splitThrough(net, leg) {
+  const t = leg.type === 'ride' ? throughOf(net).whole.get(leg.tripIndex) : null;
+  if (!t) return [leg];
+  const pa = patternAt(net, t.a), pb = patternAt(net, t.b), na = net.patStart[pa + 1] - net.patStart[pa], { at, ...ride } = leg;
+  const as = (g, pattern) => ({ ...ride, trip: net.tripIds ? net.tripIds[g] : g, tripIndex: g, pattern });
+  if (leg.toPos < na) return [as(t.a, pa)];
+  if (leg.fromPos >= na) return [{ ...as(t.b, pb), fromPos: leg.fromPos - na, toPos: leg.toPos - na }];
+  const ps = net.patStart[leg.pattern], local = at - net.patTripStart[leg.pattern], when = (i, o) => leg.dep + net.time(leg.pattern, local, i, o) - net.time(leg.pattern, local, leg.fromPos, 1);
+  return [{ ...as(t.a, pa), toPos: na - 1, to: net.patStops[ps + na - 1], arr: when(na - 1, 0) }, { ...as(t.b, pb), fromPos: 0, toPos: leg.toPos - na, from: net.patStops[ps + na], dep: when(na, 1) }];
 }
 
 // uložení do jednoho bloku (hlavička JSON + pole za sebou); gzip dělá volající
@@ -292,19 +369,24 @@ export function serialize(net, keys = SAVED, enc = null) {
   return Buffer.concat(parts);
 }
 // jedna nebo víc zapsaných částí (balík pro telefon je má zvlášť) -> síť
-export const deserialize = (buf, tripIds = null) => assemble([buf], tripIds);
-export function assemble(bufs, tripIds = null) {
+// inPlace = pole ukazují rovnou do buf (server: soubor sítě se nekopíruje, buf pak nikdo jiný nesmí měnit)
+export const deserialize = (buf, tripIds = null, inPlace = false) => assemble([buf], tripIds, inPlace);
+export function assemble(bufs, tripIds = null, inPlace = false) {
   const a = {};
   let delta = false;
-  for (const buf of bufs) delta = readPart(buf, a) || delta;
+  for (const buf of bufs) delta = readPart(buf, a, inPlace) || delta;
   if (delta) undelta(a);
   if (a.fpSym) unsym(a);
   return fromArrays(a, tripIds);
 }
-function readPart(buf, a) {
+// Velké pole mimo dohled úklidu paměti, jen pro to, co žije po celý běh (zahozená by se hromadila). V8 kvůli každému většímu přírůstku obyčejných polí prochází celou paměť i se statisíci textů
+// (ID spojů, zastávky); při startu serveru to dělalo až třetinu času prvního hledání. V telefonu tenhle druh paměti není, tam je pole obyčejné.
+export const bigArray = (C, n) => (typeof SharedArrayBuffer === 'function' && n > 1000 ? new C(new SharedArrayBuffer(n * C.BYTES_PER_ELEMENT)) : new C(n));
+
+function readPart(buf, a, inPlace) {
   // buf = Uint8Array (v Node i Buffer): tahle část musí běžet i v telefonu
   const hl = new DataView(buf.buffer, buf.byteOffset, 4).getUint32(0, true);
-  const meta = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + hl)));
+  const meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(buf.subarray(4, 4 + hl))));
   const T = { Int32Array, Uint8Array, Uint16Array, Uint32Array, Float32Array };
   let off = 4 + hl;
   Object.assign(a, { days: meta.days, nStops: meta.nStops }, meta.lines ? { lines: meta.lines } : {});
@@ -312,7 +394,7 @@ function readPart(buf, a) {
     off += (4 - (off % 4)) % 4;
     const C = T[type];
     if (code) { a[k] = varintDecode(buf.subarray(off, off + size), C, n, code === 'd'); off += size; continue; }
-    a[k] = new C(buf.buffer.slice(buf.byteOffset + off, buf.byteOffset + off + n * C.BYTES_PER_ELEMENT));
+    a[k] = inPlace && (buf.byteOffset + off) % 4 === 0 ? new C(buf.buffer, buf.byteOffset + off, n) : new C(buf.buffer.slice(buf.byteOffset + off, buf.byteOffset + off + n * C.BYTES_PER_ELEMENT));
     off += n * C.BYTES_PER_ELEMENT;
   }
   if (meta.fpSym) a.fpSym = true;
@@ -452,7 +534,7 @@ export function mirrorNet(net) {
   // Spoje ve vzoru se nepředjíždějí, takže obrácené pořadí je zase seřazené; profil se obrátí jednou pro všechny spoje, které ho sdílejí.
   const nPat = patStart.length - 1, nTr = tripSvc.length, { tripDep0, tripProf, prof } = net;
   const m = { patStart, patTripStart, patTag: net.patTag, patStops: new Int32Array(patStops.length), patFlags: new Uint8Array(patStops.length), patSeq: new Int32Array(patStops.length), patMax: new Int32Array(nPat),
-    tripDep0: new Int32Array(nTr), tripProf: new Int32Array(nTr), tripSvc: new tripSvc.constructor(nTr), prof: new Int32Array(prof.length), svcMask: Uint32Array.from(services), tripIds: new Array(nTr) };
+    tripDep0: new Int32Array(nTr), tripProf: new Int32Array(nTr), tripSvc: new tripSvc.constructor(nTr), prof: new Int32Array(prof.length), svcMask: Uint32Array.from(services), tripIds: new Int32Array(nTr) };
   const turned = new Uint8Array(prof.length);
   for (let p = 0; p < nPat; p++) {
     const ps = patStart[p], n = patStart[p + 1] - ps, first = patTripStart[p], last = patTripStart[p + 1] - 1;
@@ -481,6 +563,6 @@ export function mirrorNet(net) {
     if (!long) near.set(fill);
   }
   const a = { days, nStops, fpStart: start, fpNear: near, fpTo: to, fpSec: sec, lines: net.lines, stopNode: net.stopNode, stopChange: net.stopChange };
-  for (const k of SAVED) if (!(k in a)) a[k] = k === 'lat' || k === 'lon' ? net[k] : m[k];
+  for (const k of SAVED) if (!(k in a) && k !== 'thru') a[k] = k === 'lat' || k === 'lon' ? net[k] : m[k]; // z obrácené sítě se bere jen čas, na spojené jízdy se neptá
   return fromArrays(a, m.tripIds);
 }

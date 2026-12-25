@@ -4,6 +4,7 @@
 // Dvojče se pozná podle čísla vlaku v názvu linky a shody zastávek i časů (čísla vlaků se mezi zeměmi opakují); stejná pravidla jako
 // u detailu spoje v tabulích (proxy/crossborder.js).
 import { schedule, tripPattern, dayStart } from './live.js';
+import { throughOf } from './net.js';
 import { BORDERS } from '../countries.js';
 
 const NEAR_M = 1500, TIME_S = 600;
@@ -25,7 +26,9 @@ const cache = new WeakMap();
 export function findTwins(net) {
   if (cache.has(net)) return cache.get(net);
   const pat = tripPattern(net), byNo = new Map();
+  const { whole } = throughOf(net); // spojené jízdy ne, zpoždění dostanou od svých spojů (live.js withThrough)
   for (let g = 0; g < net.nTrips; g++) {
+    if (whole.has(g)) continue;
     const line = net.lines?.[net.patTag[pat[g]]];
     if (line?.kind !== 'train') continue;
     const border = BORDERS.findIndex((x) => x.scopes.includes(line.scope));

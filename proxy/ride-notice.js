@@ -66,7 +66,7 @@ export const depLine = (lang, v) => `${W[lang].dep} ${v.time}${v.platform ? ` ·
 
 /**
  * Co se má teď ohlásit. sent = co už odešlo (upravuje se, volající ho drží s jízdou), lead = časy předem.
- * ctx = { xfer: na tenhle spoj přestupuju, alt: jiná z možností téhož přestupu jede, minXfer,
+ * ctx = { stay: z téhle jízdy se nevystupuje, vůz pokračuje jako další spoj cesty, xfer: na tenhle spoj přestupuju, alt: jiná z možností téhož přestupu jede, minXfer,
  *         next: navazující spoje [{ line, headsign, type, platform, dep (ms), have (min na přestup), canceled }] }
  * Vrací [{ type, ... }] – typ a čísla; texty dělá noticeFor.
  */
@@ -124,6 +124,7 @@ export function rideNotices(ride, st, sent, now, leadIn, ctx = {}) {
     return out;
   }
   if (st.stale) return out; // nevíme, kde vůz je: nic nového
+  if (ctx.stay && sub === null) return out; // „vystup“ ani „nestihneš přestup“ tu neplatí
   // po nástupu jen výstupní výzvy, každá jednou, a ohrožený přestup (průběžný stav a „Připrav se“ ukazuje aplikace)
   if (st.phase === 'exit') { sent.next = 1; once('exit'); return out; }
   const go = (ctx.next ?? []).filter((n) => !n.canceled && Number.isFinite(n.have));

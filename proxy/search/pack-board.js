@@ -2,7 +2,7 @@
 // Proč z balíku: telefon ho už má, nic dalšího se nestahuje. Bez živých dat, bez tvaru trasy; cíl = poslední zastávka.
 import { dayStart } from './live.js';
 import { platformInfo, stationOf } from './query.js';
-import { tripAccess } from './net.js';
+import { tripAccess, throughOf } from './net.js';
 
 const HOUR = 3_600_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -19,7 +19,7 @@ const wcOf = (net, g) => { const wc = tripAccess(net, g); return wc ? { wc } : {
 
 // odjezdy ze sloupků `ids` od `from` (ms) během `hours` hodin
 export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') {
-  const { net } = b, out = [];
+  const { net } = b, out = [], { whole } = throughOf(net);
   const wanted = new Set(ids);
   const today = dayOf(b, from, tz);
   const to = from + hours * HOUR;
@@ -32,7 +32,7 @@ export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') 
         if (day < 0 || day >= net.days) continue;
         const midnight = dayStart(b.base, day, tz) * 1000;
         for (let g = net.patTripStart[p], e = net.patTripStart[p + 1]; g < e; g++) {
-          if (!(net.svcMask[net.tripSvc[g]] & (1 << day))) continue;
+          if (whole.has(g) || !(net.svcMask[net.tripSvc[g]] & (1 << day))) continue; // spojená jízda je na tabuli jako první spoj
           const ms = midnight + net.time(p, g - net.patTripStart[p], i, 1) * 1000;
           if (ms < from || ms > to) continue;
           const { platform } = platformInfo(b.stops[s].id, b.platformNo.get(b.stops[s].id) ?? null, b.rail?.get(stationOf(b.stops[s].id)));

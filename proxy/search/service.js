@@ -1,6 +1,6 @@
 // Hledání spojení jako služba proxy (GET /v1/search). Zatím jen pro lokální zkoušení (SEARCH=zip[+zip] v dev-serveru):
 // balík se staví z GTFS zipů při prvním dotazu a drží v paměti. Telefon posílá ID uzlů ze seznamu zastávek aplikace.
-import { readFileSync, writeFileSync, mkdirSync, statSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, openSync, readSync, closeSync, writeFileSync, mkdirSync, statSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { readFile, writeFile, rename, readdir, stat, unlink } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { basename, join } from 'node:path';
@@ -16,18 +16,26 @@ import { deserializeTransfers, makeTripBased } from './tb.js';
 import { gzip, brotliCompress, brotliDecompress, constants } from 'node:zlib';
 import { promisify } from 'node:util';
 import { oneByOne } from '../one-by-one.js';
-import { serialize, deserialize, withoutFar, slimFootpaths, symFootpaths } from './net.js';
+import { serialize, deserialize, withoutFar, slimFootpaths, symFootpaths, tripIndexOf } from './net.js';
 import { makePlanner } from './planner.js';
 import { changesFromFeed } from './live.js';
 import { bridgeChanges } from './twins.js';
 import { encodeDelays, packKey } from './delays.js';
+import { saveBounds, loadBounds } from './bound.js';
 import { decodeFeed } from '../timetable/gtfs-rt.js';
 import { pickSource } from '../timetable/source.js';
 
 const LIVE_MS = 60_000; // zpoždění se stahují, jen když se hledá, a nanejvýš jednou za minutu
 const STALE_MS = 5 * 60_000; // takhle stará se ještě použijí hned a nová se dotáhnou na pozadí
 const PACK_LATER_MS = 60_000;
+const FAST_LATER_MS = 10_000; // když se hledá pořád, přestupy se načtou i tak
 const HEAT = 10; // hledání na síť po startu, viz heat
+// soubor do paměti mimo dohled úklidu (viz bigArray v net.js)
+function readBig(file) {
+  const size = statSync(file).size, buf = Buffer.from(new SharedArrayBuffer(size)), fd = openSync(file, 'r');
+  try { for (let at = 0; at < size;) { const n = readSync(fd, buf, at, size - at, at); if (!n) throw new Error(`${file}: neúplný soubor`); at += n; } } finally { closeSync(fd); }
+  return buf;
+}
 const breath = () => new Promise((ok) => setImmediate(ok));
 const LIVE_WAIT_MS = 700; // na živá data se nečeká déle; pomalý zdroj se použije až při dalším dotazu
 
@@ -61,30 +69,36 @@ function squeezeAside(raw) {
   });
 }
 
-export function createSearch({ fast = false, zips = [], appStops, prebuilt = null, fills = null, platforms = null, walk = null, cacheDir = null, histDir = null, feeds = [], live = null, env = {}, tz = 'Europe/Brussels', now = Date.now, fetch: doFetch = (...a) => fetch(...a), log = () => {}, turn = null }) {
+export function createSearch({ fast = false, zips = [], appStops, prebuilt = null, fills = null, through = null, platforms = null, walk = null, cacheDir = null, histDir = null, feeds = [], live = null, env = {}, tz = 'Europe/Brussels', now = Date.now, fetch: doFetch = (...a) => fetch(...a), log = () => {}, turn = null }) {
   // turn = pořadník výpočtů (turns.js); bez něj (testy, skripty) se počítá hned
   // prebuilt: složka s hotovou sítí a přestupy ze sestavení v GitHub Actions (scripts/build-search.mjs, soubor search.json); server nic nestaví,
   // okno dní zůstává od data sestavení (nová data přijdou denně a službu restartují)
+  let idle = async () => {}; // počká, dokud se počítá skutečný dotaz (dá ho warm)
   let built = null, nodes = null, liveAt = 0, liveJob = null, meters, manifest = null;
   const dirOf = () => prebuilt ?? cacheDir;
   // délky chůze po chodnících (scripts/build-walk.mjs); bez souboru se měří vzdušnou čarou
   const walkTable = () => { if (meters === undefined) meters = walk && existsSync(walk) ? loadWalk(walk) : null; return meters; };
   const localDate = (ms) => new Intl.DateTimeFormat('sv-SE', { timeZone: tz }).format(ms).replaceAll('-', '');
 
+  // Načtení hotové sítě po krocích: warm je dělá po jednom a mezi nimi pustí dotazy; dotaz, který přijde dřív, si zbytek dodělá sám (load)
+  const once = (make) => { let v; return () => (v ??= make()); };
+  const readManifest = () => { manifest ??= JSON.parse(readFileSync(join(prebuilt, 'search.json'), 'utf8')); return manifest; };
+  const readMeta = once(() => JSON.parse(readFileSync(join(prebuilt, `${readManifest().name}.json`), 'utf8')));
+  const readNet = once(() => deserialize(readBig(join(prebuilt, `${readManifest().name}.bin`)), readMeta().tripIds, true));
+
+  const graphFile = (name) => join(dirOf(), `graf-${name.slice(4)}.bin`);
+  const readGraph = once(() => { try { return loadBounds(readNet(), readFileSync(graphFile(readManifest().name))); } catch { return false; } }); // starší data soubor nemají: spočítá se
+
   // Stavba balíku celé Belgie trvá přes minutu, načtení z disku zlomek sekundy. Klíč: den okna, soubory s řády
   // a kód, který je čte; starší soubory se při zápisu smažou.
   function cached(base) {
-    if (prebuilt) {
-      const { name } = manifest;
-      const meta = JSON.parse(readFileSync(join(prebuilt, `${name}.json`), 'utf8'));
-      return { net: deserialize(readFileSync(join(prebuilt, `${name}.bin`)), meta.tripIds), stops: meta.stops, ends: meta.ends, name };
-    }
+    if (prebuilt) { const meta = readMeta(); readGraph(); return { net: readNet(), stops: meta.stops, ends: meta.ends, name: manifest.name }; }
     const table = walk && existsSync(walk) ? walk : null;
-    const make = () => buildFromGtfs(zips.length > 1 ? zips : zips[0], { base, days: DAYS, keepIds: true, fills, walk: walkTable() ?? undefined });
+    const make = () => buildFromGtfs(zips.length > 1 ? zips : zips[0], { base, days: DAYS, keepIds: true, fills, through, walk: walkTable() ?? undefined });
     if (!cacheDir) return make();
     const code = ['gtfs.js', 'net.js', 'transfer.js', 'pathways.js', 'walk.js', 'exit-hint.js'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
     const stamp = [...zips, ...code, RULES_FILE, BLOCKED_FILE, ...(table ? [table] : [])].map((f) => { const s = statSync(f); return `${basename(f)}:${s.size}:${Math.round(s.mtimeMs)}`; }).join('|');
-    const name = `net-${base}-${createHash('sha1').update(`${DAYS}|${stamp}`).digest('hex').slice(0, 12)}`;
+    const name = `net-${base}-${createHash('sha1').update(`${DAYS}|${stamp}|${through?.length ?? 0}`).digest('hex').slice(0, 12)}`;
     try {
       const meta = JSON.parse(readFileSync(join(cacheDir, `${name}.json`), 'utf8'));
       return { net: deserialize(readFileSync(join(cacheDir, `${name}.bin`)), meta.tripIds), stops: meta.stops, ends: meta.ends, name };
@@ -107,6 +121,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
       const file = join(dirOf(), `tb-${name.slice(4)}-${day}.bin`);
       if (!existsSync(file) && prebuilt) continue; // den bez přestupů: hledá RAPTOR
       if (!existsSync(file)) await queueBuild([cacheDir, name, String(day), file]);
+      await Promise.race([idle(), new Promise((ok) => setTimeout(ok, FAST_LATER_MS).unref?.())]); // stovky MB: ať se o ně první dotaz nepere
       if (built !== b) return; // mezitím se postavil nový balík
       const bytes = await readFile(file); // stovky MB: čtení nesmí zastavit hledání (disk serveru 67 MB/s, tj. vteřiny), do té doby hledá RAPTOR
       if (built !== b) return;
@@ -118,13 +133,13 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
 
   // okno začíná včerejškem (v noci ještě jedou spoje, které začaly včera); o půlnoci se balík postaví znovu
   function load() {
-    if (prebuilt) manifest ??= JSON.parse(readFileSync(join(prebuilt, 'search.json'), 'utf8'));
-    const base = prebuilt ? manifest.base : localDate(now() - 86_400_000);
+    const base = prebuilt ? readManifest().base : localDate(now() - 86_400_000);
     if (built?.base === base) return built;
     const { net, stops, ends = [], name } = cached(base);
+    const tripIndex = once(() => tripIndexOf(net)); // až pro živá data (skoro vteřina na serveru), první seznam ho nepotřebuje
     const byId = new Map(stops.map((s, i) => [s.id, i]));
     const platformNo = new Map(nodesById().flatMap((n) => n.s.flatMap((s) => (s.p ? s.g.map((id) => [id, s.p]) : []))));
-    built = { base, ends, net, stops, byId, platformNo, planner: makePlanner(net), rail: railStations(nodesById()), index: new Map(net.tripIds.map((id, g) => [id, g])), known: new Set(), fed: new Map(), liveSet: false };
+    built = { base, ends, net, stops, byId, platformNo, planner: makePlanner(net, { lasting: Boolean(prebuilt) }), rail: railStations(nodesById()), get index() { return tripIndex(); }, known: new Set(), fed: new Map(), liveSet: false };
     liveAt = 0;
     if (fast && dirOf() && name) prepareFast(built, name).catch((e) => log(`hledání: přestupy: ${e.message}`));
     return built;
@@ -203,7 +218,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   }
 
   const query = createQuery({
-    ready: async (how) => { const b = load(); await refreshLive(b); if (turn) await turn(how); applyLive(b); return b; },
+    // první rychlý seznam po startu nečeká na zpoždění (na serveru až 6 s): hned po něm si telefon řekne o úplnou odpověď a ta už je má
+    ready: async (how) => { const b = load(); if (liveAt || !how?.quick) await refreshLive(b); if (turn) await turn(how); applyLive(b); return b; },
     nodes: () => { nodesById(); return nodes; }, walkBetween, tz, now, liveAt: () => liveAt,
   });
   const withPlatforms = (run) => async (q, how) => {
@@ -218,7 +234,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     misto: ['lat', 'lon', 'stopNode', 'stopChange', 'stopWc'],
     presuny: ['fpStart', 'fpNear', 'fpTo', 'fpSec'],
     trasy: ['patStart', 'patStops', 'patFlags', 'patSeq', 'patTag'],
-    jizdy: ['patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'tripWc'],
+    jizdy: ['patTripStart', 'patMax', 'tripDep0', 'tripProf', 'tripSvc', 'prof', 'tripWc', 'thru'],
     kalendar: ['svcMask'],
   };
   // Formát 2 (telefon si ho říká parametrem fmt=2): přesuny jen v jednom směru a čísla jako varint (rozdíly) – část presuny o polovinu menší, ostatní ~15 %.
@@ -228,7 +244,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     presuny: { fpStart: 'd', fpNear: 'd', fpTo: 'z', fpSec: 'z', fpxS: 'd', fpxT: 'z', fpxSec: 'z', fpxG: 'z' },
     // patStops jako rozdíly: číslování zastávek se při vložení jedné zastávky posune a absolutní čísla by se změnila všude (20. 12.: rozdíl trasy 3,3 MB místo 0,07 MB)
     trasy: { patStart: 'd', patStops: 'd', patSeq: 'z', patTag: 'd' },
-    jizdy: { patTripStart: 'd', tripDep0: 'd', tripProf: 'd', tripSvc: 'd', prof: 'd' },
+    jizdy: { patTripStart: 'd', tripDep0: 'd', tripProf: 'd', tripSvc: 'd', prof: 'd', thru: 'z' },
   };
   const squeeze = {
     // asynchronně (vlákna zlibu): na serveru s jedním jádrem stlačení balíku trvá desítky sekund a synchronně by zastavilo
@@ -391,10 +407,18 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   }
 
   // Po startu serveru: postavit balík a jedním hledáním oběma směry i zrcadlenou síť, ať první uživatel nečeká
-  function warm() {
+  // free() počká, dokud se počítá něco skutečného: na jednom jádře by dotaz jinak čekal na přípravu věcí, které nepotřebuje.
+  const wake = () => live?.wake(feeds.map((f) => f.id), 3000).catch(() => {}); // stahuje hlavní vlákno; než se načte síť, jsou živá data tady
+  async function prepareNet(free = async () => {}) {
+    idle = free;
+    await free();
+    for (const step of [...(prebuilt ? [readMeta, readNet, readGraph] : []), nodesById, walkTable, load]) { step(); await free(); }
+  }
+  async function warm(free = async () => {}) {
+    await prepareNet(free);
     const b = load(), n = b.net.stopNode.length;
     b.planner.search({ from: [0], to: [n - 1], day: 1, time: 43_200 });
-    nodesById();
+    await free();
     refreshLive(b).catch((e) => log(`hledání: živá data: ${e.message}`));
     // balík pro telefon (formát 2) se stlačí předem na pozadí minutu po startu (hned by zdržel první hledání), tj. po nočním přísunu nových dat, ať ho první telefon nečeká (a nic neblokuje); starý formát 1 se stlačí až na požádání
     // gzip ne: prohlížeče berou br, výjimka si počká
@@ -433,7 +457,8 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
   // Sestavení souborů pro server (scripts/build-search.mjs): síť a přestupy dnešních dní do cacheDir; vrací obsah search.json
   async function prepareFiles(days = [1, 2]) {
     const base = localDate(now() - 86_400_000);
-    const { name } = cached(base);
+    const { name, net } = cached(base);
+    writeFileSync(graphFile(name), saveBounds(net));
     // dny po jednom (každý vedlejší proces chce ~3 GB); na stroji s víc jádry a pamětí (GitHub Actions) TB_PARALLEL=2 je počítá souběžně
     const todo = days.map((day) => [day, join(cacheDir, `tb-${name.slice(4)}-${day}.bin`)]).filter(([, file]) => !existsSync(file));
     const par = Math.max(1, Number(process.env.TB_PARALLEL) || 1);
@@ -441,7 +466,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return { name, base, days, tz, built: new Date(now()).toISOString() };
   }
 
-  return { search, alternatives, until: query.until, hint, warm, heat, knows, pack, delays, prepareFiles, packFiles };
+  return { search, alternatives, until: query.until, hint, wake, prepareNet, warm, heat, knows, pack, delays, prepareFiles, packFiles };
 }
 
 // jeden předpočet najednou i přes víc sítí (Belgie, Česko)
@@ -465,7 +490,7 @@ export function combineSearch(list) {
   const pack = (region, long, encoding, want, extra) => net(region)?.pack(long, encoding, want, extra);
   const hint = (from, to) => { for (const s of list) { const h = s.hint(from, to); if (h !== undefined) return h; } return undefined; };
   return { search: (q, how) => pick(q).search(q, how), alternatives: (q, how) => pick(q).alternatives(q, how), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, delays: (region) => net(region)?.delays(), 
-    // po jedné síti s mezerou: kdo mezitím hledá v té hotové, nečeká na ostatní
-    warm: async () => { for (const s of list) { s.warm(); await breath(); } },
+    // nejdřív načíst všechny sítě, pak teprve rozehřívat: kdo mezitím hledá, nečeká na přípravu cizí sítě
+    warm: async (free) => { for (const s of list) s.wake?.(); for (const s of list) await s.prepareNet?.(free); for (const s of list) { await s.warm(free); await breath(); } },
     heat: async (free) => { for (const s of list) await s.heat?.(free); } };
 }

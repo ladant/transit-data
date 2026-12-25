@@ -7,7 +7,8 @@ import { createTurns } from './turns.js';
 import { decodeFeed } from '../timetable/gtfs-rt.js';
 
 // Na Linuxu platí priorita s číslem 0 jen pro tohle vlákno: na jednom jádře mají krátké dotazy tabulí přednost. Jinde by zpomalila celý proces.
-if (process.platform === 'linux') try { setPriority(0, 5); } catch { /* bez práva poběží stejně */ }
+// Až po načtení sítí: do té doby by se o jádro dělilo 1 : 3 se startem hlavního vlákna a první hledání by čekalo nejdéle.
+const yieldToBoards = () => { if (process.platform === 'linux') try { setPriority(0, 5); } catch { /* bez práva poběží stejně */ } };
 
 const { nets, env } = workerData;
 const log = (m) => parentPort.postMessage({ type: 'log', text: String(m) });
@@ -42,8 +43,10 @@ parentPort.on('message', async (m) => {
   if (m.type === 'answer') { asked.get(m.id)?.(m.out); asked.delete(m.id); return; }
   if (m.type === 'cancel') { running.get(m.id)?.abort(); return; }
   if (m.type === 'warm') {
-    try { await search.warm(); } catch (e) { log(`hledání: ${e.message}`); } parentPort.postMessage({ type: 'ready' });
-    const free = async () => { while (running.size) await new Promise((ok) => setTimeout(ok, 100)); };
+    // nejdřív nádech, ať se doručí dotazy, které mezitím přišly; ty mají přednost
+    const free = async () => { do await new Promise((ok) => setTimeout(ok, running.size ? 100 : 0)); while (running.size); };
+    try { await search.warm(free); } catch (e) { log(`hledání: ${e.message}`); } parentPort.postMessage({ type: 'ready' });
+    yieldToBoards();
     try { const t = Date.now(); await search.heat(free); log(`hledání: zahřáté za ${Date.now() - t} ms`); } catch (e) { log(`hledání: zahřátí: ${e.message}`); }
     return;
   }

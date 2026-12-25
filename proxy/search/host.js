@@ -29,7 +29,8 @@ export function createSearchHost({ nets, platformAt = null, env = {}, log = () =
   }
 
   function start() {
-    const w = worker = new Worker(url, { workerData, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
+    // víc místa pro krátkodobá data: při načítání sítí se paměť uklízí méně často (první hledání asi o 2 s dřív)
+    const w = worker = new Worker(url, { workerData, resourceLimits: { maxOldGenerationSizeMb: heapMb, maxYoungGenerationSizeMb: 96 } });
     w.on('message', (m) => {
       if (m.type === 'out') {
         const q = waiting.get(m.id);

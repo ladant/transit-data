@@ -600,7 +600,7 @@ export function tripTimeline(trip, { stopId, name = null, scheduled, delay = nul
   const lastShift = st.stops.reduce((a, s) => (s.eta != null ? s.eta - s.sched : a), st.delay * 1000);
   const stops = st.stops.map((s, i) => ({
     id: s.id, name: bareName(s.name), platform: platOf(raw[i]) ?? namePlat(s.name), platformLive: Boolean(raw[i].platformLive), ...(raw[i].platformOk ? { platformOk: true } : {}), seq: s.seq,
-    sched: s.sched, pred: s.eta ?? s.sched + lastShift, passed: s.passed, mine: i === st.mine, skipped: s.skipped, ...(s.approx ? { approx: true } : {}), ...(s.carrier != null ? { carrier: s.carrier } : {}), off: Boolean(raw[i].off), notice: Boolean(raw[i].notice),
+    sched: s.sched, pred: s.eta ?? s.sched + lastShift, passed: s.passed, mine: i === st.mine, skipped: s.skipped, ...(s.approx ? { approx: true } : {}), ...(s.carrier != null ? { carrier: s.carrier } : {}), off: Boolean(raw[i].off), notice: Boolean(raw[i].notice), ...(raw[i].notice === 'detour' ? { moved: true } : {}),
   }));
   const v = trip.vehicle;
   const ended = v?.state === 'after_track' || (st.at && st.cur >= n - 1) || (st.source === 'schedule' && st.stops[n - 1].sched + 30 * 60_000 < now);
@@ -767,6 +767,23 @@ export function myCut(tl, exit, boarded = false) {
   // jedna vynechaná zastávka, kde nevystupuji, mi nevadí; delší úsek ano (tím vozem nejspíš nedojedu)
   const part = cuts.find((c) => c.toIdx - Math.max(c.fromIdx, mine) > 1);
   return part ? { key: 'rides.cutPart', vars: { from: part.from ?? '–', to: part.after ?? part.to }, at: part.fromIdx } : null;
+}
+
+// Odklon hlášený dopravcem na kartě sledované jízdy: { stop, mine: true } = týká se nástupu nebo výstupu (výrazně), { stop } = jen zastávky po
+// cestě (tichý řádek), null = jinde na lince (většina: u TEC má odklon 46 % spojů, ale nástup nebo výstup jen 6 %). Bez zvoleného výstupu jen nástup.
+export function detourOn(tl, exit, boarded = false) {
+  if (!tl || tl.canceled || !tl.stops.some((s) => s.moved)) return null;
+  const ex = exit ? exitIndex(tl.stops, exit, tl.mine) : -1, bad = (i) => i >= 0 && tl.stops[i]?.moved && !tl.stops[i].skipped && !tl.stops[i].passed;
+  if (!boarded && bad(tl.mine)) return { stop: tl.stops[tl.mine].name, mine: true };
+  if (bad(ex)) return { stop: tl.stops[ex].name, mine: true };
+  for (let i = tl.mine + 1; i < ex; i++) if (bad(i)) return { stop: tl.stops[i].name };
+  return null;
+}
+// Otisk hlášení o odklonu: skrytý řádek se u linky vrátí, až když dopravce text změní
+export function detourKey(line, notices = []) {
+  let h = 5381;
+  for (const c of JSON.stringify([line, ...notices.filter((n) => n.kind === 'detour').map((n) => [n.head, n.text])])) h = ((h * 33) ^ c.codePointAt(0)) >>> 0;
+  return h.toString(36);
 }
 
 export function trackState(pin, tl, now = Date.now()) {

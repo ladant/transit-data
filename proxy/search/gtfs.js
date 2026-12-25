@@ -82,7 +82,7 @@ export function buildFromGtfs(zipPath, opts = {}) {
   const platforms = new Map();
   for (const s of stops) platforms.set(s.node, (platforms.get(s.node) ?? 0) + 1);
   const change = stops.map((s, i) => official.stop.get(i) ?? official.node.get(s.node) ?? defaultChange(s.train, platforms.get(s.node)));
-  return { net: builder.finish({ transfers, far, change, stopWc: stopWc.some(Boolean) ? stopWc : null, hop: WALK_BASE, coords: { lat: stops.map((s) => s.lat || 0), lon: stops.map((s) => s.lon || 0) } }), stops, base, ends };
+  return { net: builder.finish({ through: opts.through, transfers, far, change, stopWc: stopWc.some(Boolean) ? stopWc : null, hop: WALK_BASE, coords: { lat: stops.map((s) => s.lat || 0), lon: stops.map((s) => s.lon || 0) } }), stops, base, ends };
 }
 
 // Uzavřené areály (config/walk-blocked.json): pěší přestup mezi zastávkou areálu a zastávkou mimo něj se ruší

@@ -3,9 +3,10 @@
 // nejdřívější příjezd), ať se zbytečně nečeká na prvním přestupu. Proto se hledá i pozpátku (zrcadlená síť).
 import { INF, DAY, mirrorNet, transferNeed, OUTSIDE_BUFFER, nodeWalks, stepFree } from './net.js';
 import { distM, walkSecs } from './transfer.js';
-import { patchNet, mirrorChanges, schedule, tripPattern } from './live.js';
+import { patchNet, mirrorChanges, schedule, tripPattern, withThrough } from './live.js';
+import { splitThrough, throughOf } from './net.js';
 import { makeRaptor, makeScratch } from './raptor.js';
-import { makeBounds } from './bound.js';
+import { makeBounds, mirrorBounds } from './bound.js';
 import { hiddenLineKey } from '../../web/src/core.js';
 
 const DEFAULT_WALK = 120; // přestup v rámci stanice, pro který není spočítaná pěší cesta
@@ -35,10 +36,11 @@ const cheaper = (a, b) => a.transfers < b.transfers && a.legs.some((l) => l.type
 // potřebný čas na přestup s rezervou od uživatele; ubraná rezerva nejde pod nulu
 const pad = (base, extra = 0) => Math.max(0, base + extra);
 
-export function makePlanner(net, { maxRounds = 8 } = {}) {
+// lasting = plánovač na celý běh serveru: jeho pracovní pole jdou mimo úklid paměti (bigArray); varianty níž se po čase zahazují, ty ne
+export function makePlanner(net, { maxRounds = 8, lasting = false } = {}) {
   let changes = [], live = net, mirrored = null;
   const derived = new Map(); // volba -> { planner, changes, idle }: plánovač nad upravenou sítí (jen v uzlu, bezbariérově)
-  const scratch = makeScratch(net.nStops, maxRounds); // pracovní pole sdílí oba směry a přežijí nová zpoždění
+  const scratch = makeScratch(net.nStops, maxRounds, lasting); // pracovní pole sdílí oba směry a přežijí nová zpoždění
   let fwd = makeRaptor(net, maxRounds, scratch), bwd = null;
   const fast = new Map(); // den okna -> Trip-Based nad předpočítanými přestupy (tb.js); bez něj hledá RAPTOR
   // engine = makeTripBased(net, přestupy) z tb.js (plánovač ho neimportuje, ať se nezvětší balík pro telefon)
@@ -54,7 +56,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   function setLive(list) {
     memo.clear();
     windows.clear();
-    changes = list ?? [];
+    changes = withThrough(net, list ?? []);
     live = changes.length ? patchNet(net, changes) : net;
     fwd = makeRaptor(live, maxRounds, scratch);
     bwd = null;
@@ -76,7 +78,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   // zrcadlená síť vzniká až při prvním použití (u celé Belgie trvá pár sekund), pak se jen přidávají zpoždění
   function backward() {
     if (!bwd) {
-      mirrored ??= mirrorNet(net);
+      if (!mirrored) { mirrored = mirrorNet(net); mirrorBounds(net, mirrored); } // graf ze sítě bez zpoždění, i když už nějaká jsou
       bwd = makeRaptor(changes.length ? patchNet(mirrored, mirrorChanges(net, mirrored, changes)) : mirrored, maxRounds, scratch);
     }
     return bwd;
@@ -94,7 +96,8 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   }
   function skipNow(exclude) {
     const kinds = new Set(exclude.kinds), lines = new Set(exclude.lines);
-    return Uint8Array.from(net.lines, (l) => (kinds.has(l.kind) || lines.has(hiddenLineKey(l.scope, l.name)) || lines.has(hiddenLineKey(l.scope.split(':')[0], l.name)) ? 1 : 0));
+    const hidden = (l) => kinds.has(l.kind) || lines.has(hiddenLineKey(l.scope, l.name)) || lines.has(hiddenLineKey(l.scope.split(':')[0], l.name));
+    return Uint8Array.from(net.lines, (l) => (hidden(l) || (l.with !== undefined && hidden(net.lines[l.with])) ? 1 : 0));
   }
   // Trip-Based pro den a nastavení dotazu (180 = TB_MIN_CHANGE v tb.js: s jinou rezervou na přestup ani s delší chůzí nepočítá); null = hledá jen RAPTOR
   const engineOf = (opt, d) => (!opt.long && !opt.exact && !opt.extra && (opt.minChange ?? 0) === 180 ? fast.get(d) ?? null : null);
@@ -178,8 +181,12 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let start = latestDeparture(from, to, day, until, opt, arriveBy ? notBefore : time); // odjezd v `time` určitě jde, dřív ne
     if (!arriveBy) start = Math.max(time, (start ?? time) - (fromRide ? pad(change(from[0], minChange), extra) : 0));
     if (start === null) return null;
-    const n = norm(day, start);
+    let n = norm(day, start);
     let r = fwd(from, to, n.d, n.t, true, { ...opt, fromRide, cap: until - n.offset });
+    if (fromRide && start > time) { // co nejpozdější začátek nenechá čas na delší přesun pěšky: vyrazit hned, jak jízda dojela, je lepší, když to ušetří přestup
+      const m = norm(day, time), soon = fwd(from, to, m.d, m.t, true, { ...opt, fromRide, cap: until - m.offset }), rides = (x) => x.legs.filter((l) => l.type === 'ride').length;
+      if (m.offset + soon.arrival <= until && (n.offset + r.arrival > until || rides(soon) < rides(r))) { r = soon; n = m; start = time; }
+    }
     if (!arriveBy && r.arrival > until - n.offset) r = fwd(from, to, n.d, n.t, true, { ...opt, fromRide }); // zpětně a dopředně se můžou o přestup lišit
     if (r.arrival >= INF || (arriveBy && n.offset + r.arrival > time)) return null;
 
@@ -189,15 +196,31 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
   // úseky z algoritmu (časy od půlnoci jeho dne) do spojení s časy od půlnoci dne dotazu
   function shape(raw, offset, depart, arrive, q) {
     let t = depart + (q.access?.get(raw[0].from) ?? 0); // depart = kdy vyrazit z polohy, první úsek až po dojití
-    const legs = raw.map((leg) => {
+    const legs = settle(raw.flatMap((leg) => splitThrough(live, leg)).map((leg) => {
       if (leg.type === 'walk') { const out = { ...leg, dep: t, arr: t + walkSec(leg.from, leg.to) }; t = out.arr; return out; }
       const out = { ...leg, dep: offset + leg.dep, arr: offset + leg.arr, line: lineOf(leg.pattern), ...delays(leg.tripIndex, leg.fromPos, leg.toPos, leg.dep, leg.arr) };
       t = out.arr;
       return out;
-    });
-    const rides = legs.filter((l) => l.type === 'ride').length;
-    return markTransfers(markLucky(lessWalking({ depart, arrive, transfers: Math.max(0, rides - 1), legs }, q), q), q);
+    }));
+    return markTransfers(markLucky(lessWalking({ depart, arrive, transfers: changesIn(legs), legs }, q), q), q);
   }
+  // b je spoj, kterým vůz jízdy a z konečné pokračuje: zůstává se sedět, není to přestup a rezerva není potřeba
+  const goesOn = (a, b) => (throughOf(net).next.get(a.tripIndex)?.includes(b.tripIndex) ?? false) && b.fromPos === 0 && Math.abs(b.dep - a.arr) < 1800
+    && a.toPos === schedule(net, a.tripIndex).stops.length - 1;
+  // označí takové jízdy (stay) a vynechá mezi nimi chůzi
+  function settle(legs) {
+    const out = [];
+    for (const l of legs) {
+      if (l.type === 'ride') {
+        const k = out.findLastIndex((x) => x.type === 'ride');
+        if (k >= 0 && goesOn(out[k], l)) { out.length = k + 1; out.push({ ...l, stay: true }); continue; }
+        if (l.stay) { const { stay, ...ride } = l; out.push(ride); continue; }
+      }
+      out.push(l);
+    }
+    return out;
+  }
+  const changesIn = (legs) => Math.max(0, legs.filter((l) => l.type === 'ride' && !l.stay).length - 1);
 
   // Přípoj, který se stíhá jen díky jeho zpoždění (podle řádu by ujel): na jízdě lucky = rezerva v min. Řidič může
   // zpoždění dohnat, proto se s rezervou pod q.lucky minut vůbec nenabídne (c.risky); q.lucky = 0 nevyřazuje.
@@ -229,7 +252,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let prev = null;
     for (const l of c.legs) {
       if (l.type !== 'ride') continue;
-      if (prev) { const base = Math.round(need(prev, l, { ...q, extra: 0 })); l.xfer = { need: base, req: base + (q.extra ?? 0), wait: nextRun(l) }; }
+      if (prev && !l.stay) { const base = Math.round(need(prev, l, { ...q, extra: 0 })); l.xfer = { need: base, req: base + (q.extra ?? 0), wait: nextRun(l) }; }
       prev = l;
     }
     return c;
@@ -238,7 +261,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let prev = null;
     for (const l of c.legs) {
       if (l.type !== 'ride') continue;
-      if (prev && (prev.arrDelay || l.depDelay)) {
+      if (prev && !l.stay && (prev.arrDelay || l.depDelay)) {
         const needed = need(prev, l, q);
         if (prev.arr - prev.arrDelay + needed > l.dep - l.depDelay) {
           const spare = Math.floor((l.dep - prev.arr - needed) / 60);
@@ -331,6 +354,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     const rides = at.map((i) => ({ ...c.legs[i] })), walks = [];
     for (let k = 0; k + 1 < rides.length; k++) {
       const a = rides[k], b = rides[k + 1];
+      if (b.stay) { walks[k] = null; continue; }
       const psA = live.patStart[a.pattern], endA = live.patStart[a.pattern + 1] - psA, psB = live.patStart[b.pattern];
       const pa = schedule(net, a.tripIndex), pb = schedule(net, b.tripIndex);
       const walkOf = (x, y) => (x === y ? 0 : walkSec(x, y) || null);
@@ -399,7 +423,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
       if (end.type === 'walk') head[head.length - 1] = { ...end, to: stop };
       else if (end.to !== stop) head.push({ type: 'walk', from: end.to, to: stop, dep: end.arr, arr: end.arr + (walkSec(end.to, stop) || DEFAULT_WALK) });
       const legs = [...head, { ...train, from: stop, fromPos: pos, dep }, ...c.legs.slice(c.legs.indexOf(train) + 1)];
-      return { depart: v.depart, arrive: c.arrive, transfers: legs.filter((l) => l.type === 'ride').length - 1, legs };
+      return { depart: v.depart, arrive: c.arrive, transfers: changesIn(legs), legs };
     }
     return c;
   }
@@ -518,11 +542,11 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let rest = [...b.legs];
     const lastRide = legs.findLastIndex((l) => l.type === 'ride'), firstRide = rest.findIndex((l) => l.type === 'ride');
     const x = legs[lastRide], y = rest[firstRide];
-    if (x && y && lastRide === legs.length - 1 && firstRide === 0 && x.tripIndex === y.tripIndex && y.dep >= x.arr && y.dep - x.arr < 1800) {
-      legs[lastRide] = { ...x, to: y.to, toPos: y.toPos, arr: y.arr, arrDelay: y.arrDelay };
+    if (x && y && lastRide === legs.length - 1 && firstRide === 0 && sameRun(x, y)) {
+      legs[lastRide] = ridden(x, y);
       rest = rest.slice(1);
     } else {
-      if (x && y && x.arr + need(x, y, q) > y.dep) return null; // na pokračování by se to nestihlo
+      if (x && y && !catches(x, y, q)) return null; // na pokračování by se to nestihlo
       const end = legs.at(-1), start = rest[0];
       if (end && start && end.to !== start.from) legs.push({ type: 'walk', from: end.to, to: start.from, dep: end.arr, arr: end.arr + (walkSec(end.to, start.from) || DEFAULT_WALK) });
     }
@@ -534,9 +558,9 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
       const sec = walkSec(u.from, v.to) || (u.arr - u.dep) + (v.arr - v.dep);
       legs.splice(i - 1, 2, ...(u.from === v.to ? [] : [{ type: 'walk', from: u.from, to: v.to, dep: u.dep, arr: u.dep + sec }]));
     }
-    const transfers = Math.max(0, legs.filter((l) => l.type === 'ride').length - 1);
+    const all = settle(legs), transfers = changesIn(all);
     if (transfers > (q.maxTransfers ?? maxRounds - 1)) return null;
-    return markLucky({ depart: a.depart, arrive: b.arrive, transfers, legs }, q);
+    return markLucky({ depart: a.depart, arrive: b.arrive, transfers, legs: all }, q);
   }
   // K vybranému pokračování co nejpozdější cesta k zastávce „přes“, ať se tam nečeká (hlavní nádraží 54 min)
   function tighten(q, stops, c, b) {
@@ -595,12 +619,17 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let m = Infinity, prev = null;
     for (const l of c.legs) {
       if (l.type !== 'ride') continue;
-      if (prev) m = Math.min(m, l.dep - prev.arr - need(prev, l, q));
+      if (prev && !l.stay) m = Math.min(m, l.dep - prev.arr - need(prev, l, q));
       prev = l;
     }
     return m;
   }
   const need = (a, b, q) => pad(a.to === b.from ? change(a.to, q.minChange ?? 0) : transferNeed(net, a.to, b.from, walkSec(a.to, b.from) || DEFAULT_WALK, q.minChange ?? 0), q.extra ?? 0);
+
+  // b je tentýž spoj, který z místa výstupu z a jede dál: nepřestupuje se
+  const sameRun = (a, b) => a.tripIndex === b.tripIndex && b.dep >= a.arr && b.dep - a.arr < 1800;
+  const ridden = (a, b) => ({ ...a, to: b.to, toPos: b.toPos, arr: b.arr, arrDelay: b.arrDelay });
+  const catches = (a, b, q) => sameRun(a, b) || goesOn(a, b) || a.arr + need(a, b, q) <= b.dep;
 
   // všechny přímé jízdy mezi stanicemi etapy v okolí jejího odjezdu (časy od půlnoci dne q.day)
   function directRides(leg, day, exclude) {
@@ -620,6 +649,7 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
             const off = DAY * (di - day), local = g - live.patTripStart[p];
             const dep = live.time(p, local, i, 1) + off, arr = live.time(p, local, j, 0) + off;
             const tripIndex = live.origin ? live.origin(g) : g;
+            if (throughOf(net).whole.has(tripIndex)) break; // karty vybírají skutečné spoje, ne spojené jízdy
             const key = `${tripIndex}|${di}`, old = found.get(key);
             if (old && old.dep >= dep) continue; // ve stanici staví víckrát: nástup co nejpozději
             found.set(key, { type: 'ride', trip: net.tripIds ? net.tripIds[tripIndex] : tripIndex, tripIndex, pattern: p, fromPos: i, toPos: j,
@@ -641,11 +671,12 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     if (at < 0) at = all.length;
     return all.slice(Math.max(0, at - before), at + after + 1).map((o) => ({
       ...o, current: o.tripIndex === leg.tripIndex && o.dep === leg.dep,
-      fits: prev && prev.arr + need(prev, o, q) > o.dep ? 'missPrev' : next && o.arr + need(o, next, q) > next.dep ? 'missNext' : 'ok',
+      fits: prev && !catches(prev, o, q) ? 'missPrev' : next && !catches(o, next, q) ? 'missNext' : 'ok',
     }));
   }
 
   // Spojení s vyměněnou i-tou jízdou. Sousední jízdy zůstávají, dokud na sebe sedí; jinak se ta strana dohledá znovu.
+  // Navazuje-li na sebe tentýž spoj, je z toho jedna jízda. miss = kolikátá jízda se ani tak nestíhá (telefon poslal cestu, kde na sebe nesedí jiné dvě).
   // broken: 'prev' = k vybranému spoji se nedá dostat, 'next' = po něm už do cíle nic nejede.
   function swap(q, conn, i, option) {
     const rides = conn.legs.filter((l) => l.type === 'ride'), max = q.maxTransfers ?? maxRounds - 1;
@@ -653,28 +684,51 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
     let head = rides.slice(0, i), tail = rides.slice(i + 1), lead = null, trail = null;
     if (conn.legs[0]?.type === 'walk') lead = conn.legs[0];
     if (conn.legs.at(-1)?.type === 'walk') trail = conn.legs.at(-1);
-    if (head.length && head.at(-1).arr + need(head.at(-1), ride, q) > ride.dep) {
+    // Sousední jízda se nestíhá: hledá se nové navázání, a zkusí se i zůstat sedět ve vybraném spoji až tam, kam (nebo odkud) cesta stejně vede.
+    // Přestup „ze sebe do sebe“ by hledání nenašlo, chce na něj čas (Jihlava – Praha: R9 stojí v Havlíčkově Brodě 3 min).
+    const sameTrip = (from, to) => directRides({ from, to, dep: ride.dep }, q.day, null).find((o) => o.tripIndex === ride.tripIndex && Math.abs(o.dep - ride.dep) < DAY / 2);
+    let mine = ride;
+    if (head.length && !catches(head.at(-1), ride, q)) {
+      const kept = [];
+      head.forEach((h, j) => { const r = sameTrip(h.from, ride.to); if (r && r.dep < ride.dep && (!j || catches(head[j - 1], r, q))) kept.push({ mine: r, head: head.slice(0, j), depart: j ? head[0].dep : r.dep }); });
+      const seated = kept.sort((a, b) => b.depart - a.depart)[0];
       const front = search({ ...q, to: [ride.from], time: ride.dep - pad(change(ride.from, q.minChange ?? 0), q.extra ?? 0), arriveBy: true, maxTransfers: Math.max(0, max - 1 - tail.length) });
-      if (!front) return { broken: 'prev' };
-      head = front.legs.filter((l) => l.type === 'ride');
-      lead = front.legs[0].type === 'walk' ? front.legs[0] : null;
+      if (!front && !seated) return { broken: 'prev' };
+      if (seated && !(front?.depart > seated.depart)) { mine = seated.mine; head = seated.head; } else {
+        head = front.legs.filter((l) => l.type === 'ride');
+        lead = front.legs[0].type === 'walk' ? front.legs[0] : null;
+      }
     }
-    if (tail.length && ride.arr + need(ride, tail[0], q) > tail[0].dep) {
-      const back = search({ ...q, from: [ride.to], time: ride.arr, arriveBy: false, fromRide: true, maxTransfers: Math.max(0, max - 1 - head.length) });
-      if (!back) return { broken: 'next' };
-      tail = back.legs.filter((l) => l.type === 'ride');
-      trail = back.legs.at(-1).type === 'walk' ? back.legs.at(-1) : null;
+    if (tail.length && !catches(ride, tail[0], q)) {
+      const onward = (r) => {
+        const back = search({ ...q, from: [r.to], time: r.arr, arriveBy: false, fromRide: true, maxTransfers: Math.max(0, max - 1 - head.length) });
+        return back && { mine: r, tail: back.legs.filter((l) => l.type === 'ride'), trail: back.legs.at(-1).type === 'walk' ? back.legs.at(-1) : null, arrive: back.arrive };
+      };
+      const found = [onward(ride)], tailWalk = trail ? trail.arr - trail.dep : 0;
+      tail.forEach((h, j) => {
+        const r = sameTrip(ride.from, h.to), rest = tail.slice(j + 1);
+        if (!r || r.arr <= ride.arr) return;
+        found.push(!rest.length || catches(r, rest[0], q) ? { mine: r, tail: rest, trail, arrive: (rest.at(-1) ?? r).arr + tailWalk } : onward(r));
+      });
+      const best = found.filter(Boolean).sort((a, b) => a.arrive - b.arrive || a.tail.length - b.tail.length)[0];
+      if (!best) return { broken: 'next' };
+      if (best.mine !== ride) mine = mine === ride ? best.mine : ridden(mine, best.mine);
+      tail = best.tail;
+      trail = best.trail;
     }
-    const all = [...head, ride, ...tail], legs = [];
+    const all = [], legs = [];
+    for (const r of [...head, mine, ...tail]) if (all.length && sameRun(all.at(-1), r)) all.push(ridden(all.pop(), r)); else all.push(r);
+    const miss = all.findIndex((r, k) => k && !catches(all[k - 1], r, q));
     // pěší úseky: na začátek a konec ty z cesty, mezi jízdami podle zastávek, kde se vystupuje a nastupuje
     if (lead && lead.to === all[0].from) legs.push({ ...lead, dep: all[0].dep - (lead.arr - lead.dep), arr: all[0].dep });
     all.forEach((r, k) => {
       const a = all[k - 1];
-      if (a && a.to !== r.from) legs.push({ type: 'walk', from: a.to, to: r.from, dep: a.arr, arr: a.arr + (walkSec(a.to, r.from) || DEFAULT_WALK) });
+      if (a && a.to !== r.from && !goesOn(a, r)) legs.push({ type: 'walk', from: a.to, to: r.from, dep: a.arr, arr: a.arr + (walkSec(a.to, r.from) || DEFAULT_WALK) });
       legs.push(r);
     });
     if (trail && trail.from === all.at(-1).to) legs.push({ ...trail, dep: all.at(-1).arr, arr: all.at(-1).arr + (trail.arr - trail.dep) });
-    return { depart: legs[0].dep, arrive: legs.at(-1).arr, transfers: all.length - 1, legs };
+    const done = settle(legs);
+    return { depart: done[0].dep, arrive: done.at(-1).arr, transfers: changesIn(done), legs: done, ...(miss > 0 ? { miss } : {}) };
   }
 
   // Cesta z toho, co si pamatuje telefon: jízda = { tripIndex, from, to, dep }, pěšky = { from, to, dep, arr }; časy od
@@ -688,7 +742,8 @@ export function makePlanner(net, { maxRounds = 8 } = {}) {
       if (!near) return null;
       legs.push(near);
     }
-    return { depart: legs[0].dep, arrive: legs.at(-1).arr, legs };
+    const done = settle(legs);
+    return { depart: done[0].dep, arrive: done.at(-1).arr, transfers: changesIn(done), legs: done };
   }
 
   return { search, first, connections, via, restore, alternatives, swap, setLive, setFast, node, accessible, get net() { return live; } };

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
 export const e5 = (deg) => Math.round(deg * 1e5);
+const SCANS = 2000;
 const key = (p) => `${e5(p.lat)},${e5(p.lon)}`;
 
 // points = [{lat, lon}], pairs = [[i, j, metry]] -> gzip: počet bodů, počet dvojic, souřadnice, začátky řádků, cíle, metry
@@ -30,10 +31,25 @@ export function decodeWalk(bytes) {
   const start = new Uint32Array(buf, 8 + n * 8, n + 1);
   const to = new Uint32Array(buf, 8 + n * 8 + (n + 1) * 4, len);
   const m = new Uint16Array(buf, 8 + n * 8 + (n + 1) * 4 + len * 4, len);
-  const index = new Map();
-  for (let i = 0; i < n; i++) index.set(`${coords[2 * i]},${coords[2 * i + 1]}`, i);
+  // Server se ptá na pár bodů za dotaz: ty se najdou průchodem pole (desetiny ms) a zapamatují. Rejstřík všech bodů (na serveru přes půl
+  // vteřiny po každém startu) se postaví až při hromadném použití, tj. při sestavení sítě.
+  let index = new Map(), scans = 0;
+  const indexOf = (p) => {
+    const k = key(p);
+    if (scans > SCANS || index.has(k)) return index.get(k);
+    if (++scans > SCANS) {
+      index = new Map();
+      for (let i = 0; i < n; i++) index.set(`${coords[2 * i]},${coords[2 * i + 1]}`, i);
+      return index.get(k);
+    }
+    const y = e5(p.lat), x = e5(p.lon);
+    let i = n - 1; // odzadu: u dvou stejných bodů platí poslední, stejně jako v rejstříku
+    while (i >= 0 && (coords[2 * i] !== y || coords[2 * i + 1] !== x)) i--;
+    index.set(k, i < 0 ? undefined : i);
+    return index.get(k);
+  };
   return (a, b) => {
-    const i = index.get(key(a)), j = index.get(key(b));
+    const i = indexOf(a), j = indexOf(b);
     if (i === undefined || j === undefined) return undefined;
     if (i === j) return 0;
     for (let lo = start[i], hi = start[i + 1] - 1; lo <= hi;) {

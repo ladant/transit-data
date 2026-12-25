@@ -113,10 +113,11 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
         const out = leg(l);
         if (l.type !== 'ride') return out;
         const hint = prev && exitHint(b.stops[prev.to], b.stops[l.from]);
+        const before = prev;
         prev = l;
         if (tripAccess(b.net, l.tripIndex) === 1) out.low = 1; // nízkopodlažní vůz: značka u dopravce, i bez volby
         if (q.wc) out.wc = access(l); // jen s volbou „bez schodů“
-        return { ...out, ...(hint ? { hint } : {}), ...(l.lucky !== undefined ? { lucky: l.lucky } : {}), ...(l.xfer ? { xfer: l.xfer } : {}) };
+        return { ...out, ...(hint ? { hint } : {}), ...(l.lucky !== undefined ? { lucky: l.lucky } : {}), ...(l.xfer ? { xfer: l.xfer } : {}), ...(l.stay && before ? { stay: b.net.tripIds[before.tripIndex] } : {}) };
       });
       // cesta končí metrem (a případně pěšky na ulici): i tam jde často říct, kterým vozem jet
       const end = c.legs.at(-1), rides = legs.filter((l) => l.type === 'ride');
@@ -151,7 +152,7 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
 
   // q = { from, to (ID uzlů), date 'YYYYMMDD', time (s od půlnoci), arrive, transfers, extra (s), after | before (ms) }
   async function search(q, how = {}) {
-    const c = await prepare(q, { order: q.quick ? 0 : 1, ...how });
+    const c = await prepare(q, { order: q.quick ? 0 : 1, quick: Boolean(q.quick), ...how });
     if (c.error) return c;
     const { b, query, rel, conn } = c;
     // další stránka: později = odjezd po posledním zobrazeném, dřív = příjezd před prvním
@@ -198,8 +199,8 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     const trip = bad ? null : planner.restore(query.day, refs);
     if (!trip || !(q.i >= 0 && q.i < trip.legs.filter((l) => l.type === 'ride').length)) return { error: 'gone' };
     const options = planner.alternatives(query, trip, q.i).map((o) => {
-      const next = o.current ? trip : planner.swap(query, trip, q.i, o);
-      return { leg: leg(o), current: o.current, fits: o.fits, result: next.broken ? null : conn({ ...next, transfers: next.legs.filter((l) => l.type === 'ride').length - 1 }) };
+      const next = o.current && o.fits === 'ok' ? trip : planner.swap(query, trip, q.i, o);
+      return { leg: leg(o), current: o.current, fits: o.fits, result: next.broken ? null : { ...conn(next), ...(next.miss ? { miss: next.miss } : {}) } };
     });
     return { options };
   }

@@ -2,7 +2,7 @@
 // Bez alokací v horké smyčce: pole po kolech se vytvoří jednou na síť a znovu se používají (reset jen dotčených).
 // Na zastávce se drží zvlášť: příjezd (kdy tam jsem) a připravenost (od kdy smím nastoupit). Liší se o minimální čas
 // přestupu: mezi dvěma jízdami musí být aspoň `minChange` s, pěšky aspoň max(chůze, minChange). Před první jízdou nic.
-import { INF, rideLeg, transferNeed } from './net.js';
+import { INF, rideLeg, transferNeed, bigArray } from './net.js';
 import { makeBounds } from './bound.js';
 
 const RIDE = 1, WALK = 2, START = 3, START_WALK = 4;
@@ -12,13 +12,14 @@ const NEEDS = new WeakMap();
 
 // Pracovní pole (v Česku ~50 MB): plánovač má jedna a dává je oběma směrům i síti s novými zpožděními. Hledání běží vždy jen
 // jedno a cesty si z polí hned přečte, takže se nemůžou poplést; dřív se po každém přepočtu zpoždění alokovala znovu.
-export function makeScratch(nStops, maxRounds = 8) {
+export function makeScratch(nStops, maxRounds = 8, lasting = false) {
+  const make = lasting ? bigArray : (C, n) => new C(n);
   const K = maxRounds + 1;
-  const ints = () => Array.from({ length: K }, () => new Int32Array(nStops));
-  const inf = () => Array.from({ length: K }, () => new Int32Array(nStops).fill(INF));
-  const bytes = () => Array.from({ length: K }, () => new Uint8Array(nStops));
+  const ints = () => Array.from({ length: K }, () => make(Int32Array, nStops));
+  const inf = () => Array.from({ length: K }, () => make(Int32Array, nStops).fill(INF));
+  const bytes = () => Array.from({ length: K }, () => make(Uint8Array, nStops));
   return {
-    nStops, K,
+    nStops, K, make,
     ride: inf(), ready: inf(), at: inf(), // po kolech: příjezd jízdou, připravenost k nástupu, příjezd (i pěšky)
     bestRide: new Int32Array(nStops).fill(INF), bestReady: new Int32Array(nStops).fill(INF), bestAt: new Int32Array(nStops).fill(INF),
     rP: ints(), rL: ints(), rS: ints(), rB: ints(), rE: ints(), // předchůdce jízdy: vzor, spoj, posun dne + 1, pozice nástupu a výstupu
@@ -124,7 +125,7 @@ export function makeRaptor(net, maxRounds = 8, scratch = makeScratch(net.nStops,
     for (const s of srcs) { const t = t0 + (access?.get(s) ?? 0); setAt(0, s, t, START, s); setReady(0, s, t + first, START, s); }
     if (!exact) for (const s of srcs) for (let e = fpStart[s]; e < fpEnd[s]; e++) {
       const y = fpTo[e], from = t0 + (access?.get(s) ?? 0);
-      setAt(0, y, from + fpSec[e], START_WALK, s); setReady(0, y, from + Math.max(fpSec[e], first), START_WALK, s);
+      setAt(0, y, from + fpSec[e], START_WALK, s); setReady(0, y, from + (fromRide ? Math.max(0, fpNeed[e] + extra) : fpSec[e]), START_WALK, s); // po jízdě stejný čas jako u každého jiného přestupu s chůzí
     }
     const dstBest = () => { let m = cap + 1; for (const x of dsts) { const t = bestAt[x] + (egress?.get(x) ?? 0); if (t < m) m = t; } return m; };
     let ub = dstBest(); // nejlepší příjezd do cíle
@@ -273,7 +274,7 @@ export function makeRaptor(net, maxRounds = 8, scratch = makeScratch(net.nStops,
 
     // začátek: nejlepší cesty s odjezdem po okně – ty z okna, které nejsou lepší než ony, se vůbec nespočítají
     run(srcs, dsts, d, t1 + 1, minChange, extra, limit, skip, false, long, access, null, exact, until);
-    scratch.lim ??= [0, 1, 2].map(() => new Int32Array(nStops * K).fill(INF));
+    scratch.lim ??= [0, 1, 2].map(() => scratch.make(Int32Array, nStops * K).fill(INF));
     const [limRide, limReady, limAt] = scratch.lim;
     if (scratch.limDirty) for (const s of scratch.limDirty) { limRide.fill(INF, s * K, s * K + K); limReady.fill(INF, s * K, s * K + K); limAt.fill(INF, s * K, s * K + K); } // jen co změnil minulý profil
     else { limRide.fill(INF); limReady.fill(INF); limAt.fill(INF); }

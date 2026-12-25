@@ -11,18 +11,68 @@ function edgesOf(net, nodeOf, from, to) {
   const out = [];
   const { patStart, patStops, patTripStart, tripProf, prof } = net;
   for (let p = from; p < to; p++) {
-    const ps = patStart[p], len = patStart[p + 1] - ps, g0 = patTripStart[p], g1 = patTripStart[p + 1];
+    const ps = patStart[p], len = patStart[p + 1] - ps, best = new Int32Array(len).fill(INF);
+    for (let g = patTripStart[p], g1 = patTripStart[p + 1], last = -1; g < g1; g++) {
+      const o = tripProf[g];
+      if (o === last) continue; // spoje jedoucí za sebou mívají stejné doby jízdy
+      last = o;
+      for (let i = 0; i + 1 < len; i++) { const t = prof[o + 2 * i + 2] - prof[o + 2 * i + 1]; if (t < best[i]) best[i] = t; } // příjezd do další − odjezd odsud
+    }
     for (let i = 0; i + 1 < len; i++) {
-      let min = INF;
-      for (let g = g0; g < g1; g++) {
-        const o = tripProf[g] + 2 * i, t = prof[o + 2] - prof[o + 1]; // příjezd do další − odjezd odsud
-        if (t < min) min = t;
-      }
       const u = nodeOf[patStops[ps + i]], v = nodeOf[patStops[ps + i + 1]];
-      if (u !== v && min < INF) out.push(u, v, Math.max(0, min));
+      if (u !== v && best[i] < INF) out.push(u, v, Math.max(0, best[i]));
     }
   }
   return out;
+}
+
+// Seznam sousedů proti směru jízdy (hledá se od cíle): pro stanici v všechna u, odkud se do ní jede, s nejkratším časem. Hrany se rozdělí
+// podle cíle a v každé hromádce se nechá nejkratší; dřív to dělala Map o milionech položek (přes vteřinu na síť po každém startu serveru).
+function shortest(nNodes, each) {
+  const at = new Int32Array(nNodes + 1);
+  each((u, v) => { at[v + 1]++; });
+  for (let n = 0; n < nNodes; n++) at[n + 1] += at[n];
+  const total = at[nNodes], from = new Int32Array(total), time = new Int32Array(total), fill = at.slice(0, nNodes);
+  each((u, v, w) => { const q = fill[v]++; from[q] = u; time[q] = w; });
+  const start = new Int32Array(nNodes + 1), slot = new Int32Array(nNodes).fill(-1); // slot = kde už stanice u v téhle hromádce je
+  let n = 0;
+  for (let v = 0; v < nNodes; v++) {
+    const first = n;
+    for (let q = at[v]; q < at[v + 1]; q++) { // zapisuje se do stejných polí: n nikdy nepředběhne q
+      const u = from[q], w = time[q], k = slot[u];
+      if (k >= first) { if (w < time[k]) time[k] = w; } else { slot[u] = n; from[n] = u; time[n++] = w; }
+    }
+    start[v + 1] = n;
+  }
+  return { start, prev: from.slice(0, n), sec: time.slice(0, n) };
+}
+
+// Zrcadlená síť (hledání pozpátku) má tytéž jízdy a přesuny opačným směrem, takže i graf je jen obrácený: nestaví se znovu ze spojů
+export function mirrorBounds(net, mirrored) {
+  if (GRAPHS.has(mirrored.fpTo)) return;
+  const g = graphOf(net);
+  GRAPHS.set(mirrored.fpTo, { ...g, ...shortest(g.nNodes, (edge) => { for (let v = 0; v < g.nNodes; v++) for (let e = g.start[v]; e < g.start[v + 1]; e++) edge(v, g.prev[e], g.sec[e]); }) });
+}
+
+// Graf do souboru vedle sítě (scripts/build-search.mjs) a zpátky: server ho po startu jen načte. Nesedí-li k síti, spočítá se jako bez souboru.
+const FIELDS = ['nodeOf', 'start', 'prev', 'sec', 'own', 'stopsOf'];
+export function saveBounds(net) {
+  const g = graphOf(net), parts = [Int32Array.of(net.nStops, net.nPat, net.nTrips, g.nNodes, g.prev.length), ...FIELDS.map((k) => g[k])];
+  const out = new Int32Array(parts.reduce((n, a) => n + a.length, 0));
+  let at = 0;
+  for (const a of parts) { out.set(a, at); at += a.length; }
+  return new Uint8Array(out.buffer);
+}
+export function loadBounds(net, bytes) {
+  if (bytes.byteLength % 4 || bytes.byteLength < 20) return false;
+  const all = new Int32Array(bytes.byteOffset % 4 ? bytes.slice().buffer : bytes.buffer, bytes.byteOffset % 4 ? 0 : bytes.byteOffset, bytes.byteLength / 4);
+  const [nStops, nPat, nTrips, nNodes, n] = all, sizes = [nStops, nNodes + 1, n, n, nNodes + 1, nStops];
+  if (nStops !== net.nStops || nPat !== net.nPat || nTrips !== net.nTrips || all.length !== 5 + sizes.reduce((a, b) => a + b, 0)) return false;
+  const g = { nNodes, nPat };
+  let at = 5;
+  FIELDS.forEach((k, i) => { g[k] = all.subarray(at, (at += sizes[i])); });
+  GRAPHS.set(net.fpTo, g);
+  return true;
 }
 
 function graphOf(net) {
@@ -37,20 +87,12 @@ function graphOf(net) {
     nodeOf[s] = n;
   }
   const nNodes = ids.size;
-  // nejkratší hrana mezi dvojicí stanic (opačným směrem: hledá se od cíle)
-  const best = new Map();
-  const add = (u, v, w) => { const k = v * nNodes + u, old = best.get(k); if (old === undefined || w < old) best.set(k, w); };
   const rides = edgesOf(net, nodeOf, 0, net.nPat);
-  for (let i = 0; i < rides.length; i += 3) add(rides[i], rides[i + 1], rides[i + 2]);
-  for (let s = 0; s < nStops; s++) for (let e = net.fpStart[s]; e < net.fpStart[s + 1]; e++) {
-    const u = nodeOf[s], v = nodeOf[net.fpTo[e]];
-    if (u !== v) add(u, v, net.fpSec[e]);
-  }
-  const start = new Int32Array(nNodes + 1);
-  for (const k of best.keys()) start[Math.floor(k / nNodes) + 1]++;
-  for (let n = 0; n < nNodes; n++) start[n + 1] += start[n];
-  const prev = new Int32Array(best.size), sec = new Int32Array(best.size), fill = start.slice(0, nNodes);
-  for (const [k, w] of best) { const v = Math.floor(k / nNodes), e = fill[v]++; prev[e] = k - v * nNodes; sec[e] = w; }
+  const { fpStart, fpTo, fpSec } = net;
+  const { start, prev, sec } = shortest(nNodes, (edge) => {
+    for (let i = 0; i < rides.length; i += 3) edge(rides[i], rides[i + 1], rides[i + 2]);
+    for (let s = 0; s < nStops; s++) for (let e = fpStart[s], u = nodeOf[s]; e < fpStart[s + 1]; e++) { const v = nodeOf[fpTo[e]]; if (u !== v) edge(u, v, fpSec[e]); }
+  });
   // zastávky každé stanice za sebou (dolní mez se zapisuje rovnou k zastávkám)
   const own = new Int32Array(nNodes + 1), stopsOf = new Int32Array(nStops);
   for (let s = 0; s < nStops; s++) own[nodeOf[s] + 1]++;

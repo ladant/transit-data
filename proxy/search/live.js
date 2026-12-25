@@ -1,7 +1,7 @@
 // Živá zpoždění pro hledání spojení. Balík (jízdní řád) se nepřestavuje: spoj, který má ten den zpoždění nebo vynechanou
 // zastávku, dostane vlastní vzor se skutečnými časy jen pro ten den a z původního se ten den vyřadí (zrušený se jen
 // vyřadí). Algoritmy se kvůli tomu nemění a vadit nemůže ani předjíždění (každá kopie je ve vzoru sama).
-import { fromArrays, SAVED, DAY } from './net.js';
+import { fromArrays, SAVED, DAY, throughOf } from './net.js';
 
 const patternOfTrips = new WeakMap(); // síť -> Int32Array: spoj -> vzor
 export function tripPattern(net) {
@@ -21,6 +21,28 @@ export function schedule(net, g) {
   const arr = new Array(n), dep = new Array(n);
   for (let i = 0; i < n; i++) { arr[i] = net.time(p, local, i, 0); dep[i] = net.time(p, local, i, 1); }
   return { p, local, stops: Array.from(net.patStops.subarray(from, from + n)), seq: Array.from(net.patSeq.subarray(from, from + n)), flags: Array.from(net.patFlags.subarray(from, from + n)), arr, dep };
+}
+
+// Změna prvního nebo druhého spoje platí i pro jejich spojenou jízdu (net.js join): časy obou za sebou, vůz z konečné neodjede dřív, než tam dojede.
+export function withThrough(net, changes) {
+  const { whole, parts } = throughOf(net);
+  if (!parts.size || !changes.length) return changes;
+  const by = new Map(changes.map((c) => [`${c.g}:${c.di}`, c])), extra = [];
+  for (const c of changes) for (const g of parts.get(c.g) ?? []) {
+    const key = `${g}:${c.di}`;
+    if (by.has(key)) continue;
+    const { a, b } = whole.get(g), ca = by.get(`${a}:${c.di}`), cb = by.get(`${b}:${c.di}`), out = { g, di: c.di };
+    if (ca?.canceled || cb?.canceled) out.canceled = true;
+    else {
+      const sa = ca ?? schedule(net, a), sb = cb ?? schedule(net, b), n = sa.arr.length;
+      out.arr = [...sa.arr, ...sb.arr]; out.dep = [...sa.dep, ...sb.dep]; out.flags = [...(sa.flags ?? sa.arr.map(() => 3)), ...(sb.flags ?? sb.arr.map(() => 3))];
+      out.dep[n - 1] = out.arr[n - 1];
+      for (let i = n; i < out.arr.length; i++) { out.arr[i] = Math.max(out.arr[i], out.dep[i - 1]); out.dep[i] = Math.max(out.dep[i], out.arr[i]); }
+    }
+    by.set(key, out);
+    extra.push(out);
+  }
+  return extra.length ? [...changes, ...extra] : changes;
 }
 
 // changes: [{ g (spoj), di (den okna), canceled?, arr?, dep?, flags? }] -> nová síť; původní zůstává beze změny
