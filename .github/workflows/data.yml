@@ -96,8 +96,8 @@ jobs:
             if [ "${{ inputs.force }}" != "true" ] && [ "$(node -p 'JSON.parse(require("fs").readFileSync("out/manifest.json")).regions[process.argv[1]]?.built?.slice(0,10) ?? ""' "$region")" = "$(date -u +%F)" ]; then
               echo "$region už je dnes sestavený, přeskakuji"; continue
             fi
-            # halda 6 GB pro všechny: Česku 17. 12. a Belgii 25. 12. se 4 GB došla paměť (přes konec prázdnin je v datech prázdninový i školní řád)
-            if node --max-old-space-size=6144 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
+            # halda 8 GB pro všechny (runner má 16; s víc by hrozil pád celého stroje místo jednoho regionu): Česku 17. 12. a Belgii 25. 12. se 4 GB došla paměť (přes konec prázdnin je v datech prázdninový i školní řád)
+            if node --max-old-space-size=8192 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
               tar -czf "out/$region.tar.gz" -C data/tt "$region"
               sha=$(sha256sum "out/$region.tar.gz" | cut -d' ' -f1)
               file="$region-${sha:0:12}.tar.gz"
