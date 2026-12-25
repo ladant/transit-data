@@ -14,11 +14,12 @@
 //   links.json         { trains: { idSpojePID: [[idCelostátního, dny, { pořadíPID: pořadí }]] }, twins: [[[idSpoje, dny]…]] }
 //                      kam patří živá data: vlak PID sloučený do celostátního; varianty téhož spoje JMK v jiné dny (jen když něco je)
 // Časy jsou sekundy od začátku provozního dne (mohou přesáhnout 24 h), viz proxy/timetable/gtfs-time.js.
-import { readFile, writeFile, mkdir, rm, stat, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, stat, copyFile, appendFile } from 'node:fs/promises';
 import { appendFileSync, mkdtempSync, readFileSync as readSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GCProfiler, getHeapStatistics } from 'node:v8';
 import { unzipSync, strFromU8, Unzip, UnzipInflate } from 'fflate';
 import { gtfsSeconds, localYmd, addDays, dayDiff } from '../proxy/timetable/gtfs-time.js';
 import { routeType, withoutPlatform, PLATFORM_SUFFIX } from '../proxy/format.js';
@@ -802,7 +803,17 @@ export function readGtfsZip(buf, extra = []) {
 }
 
 
+// Kolik paměti sestavení opravdu potřebuje: největší obsazení haldy hned po velkém úklidu (špička procesu obsahuje i neuklizený odpad).
+export const heapNeed = (gcs) => Math.max(0, ...gcs.filter((g) => /Mark/.test(g.gcType)).map((g) => g.afterGC.heapStatistics.usedHeapSize));
+export const HEAP_WARN = 0.7; // podíl limitu, od kterého se má limit zvednout, než sestavení začne padat
+export function heapWarning(region, need, limit) {
+  if (need < limit * HEAP_WARN) return null;
+  return `${region} potřebuje ${(need / 2 ** 30).toFixed(1)} GB paměti z ${(limit / 2 ** 30).toFixed(1)} GB (${Math.round(100 * need / limit)} %), je čas zvednout limit nebo šetřit`;
+}
+
 async function main() {
+  const gc = new GCProfiler();
+  gc.start();
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, '..');
   const args = process.argv.slice(2);
@@ -861,7 +872,11 @@ async function main() {
   built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;
   built.exploreOptions = config.explore;
   const res = await writeRegion(out, built);
-  console.log(`špička paměti procesu: ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`);
+  const need = heapNeed(gc.stop()?.statistics ?? []), limit = getHeapStatistics().heap_size_limit;
+  console.log(`špička paměti procesu: ${Math.round(process.resourceUsage().maxRSS / 1024)} MB, potřebná data ${Math.round(need / 2 ** 20)} z ${Math.round(limit / 2 ** 20)} MB`);
+  // MEM_WARN: soubor, podle kterého workflow po vydání dat upozorní (deploy/data-repo/data.yml)
+  const low = heapWarning(regionId, need, limit);
+  if (low) { console.log(`::warning::${low}`); if (process.env.MEM_WARN) await appendFile(process.env.MEM_WARN, `${low}\n`); }
   console.log(`${regionId}: ${res.nodes} uzlů (${res.nodeMB} MB), ${res.shapes} tras (${res.shapeMB} MB), ${built.meta.services.length} služeb, ${Date.now() - t1} ms -> ${res.dir}`);
 }
 

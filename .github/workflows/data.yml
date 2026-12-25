@@ -80,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BMC_API_KEY: ${{ secrets.BMC_API_KEY }}   # nepovinný, bez něj anonymní přístup
+          MEM_WARN: out/pamet.txt
         run: |
           npm install --no-audit --no-fund
           gh release view data >/dev/null 2>&1 || gh release create data --title "Jízdní řády" --notes "Denně sestavovaná data, zdroje a licence v README."
@@ -171,3 +172,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data-build.txt
           git diff --cached --quiet || (git commit -m "Data sestavena $(cat data-build.txt)" && git push)
+
+      # GitHub posílá e-mail jen o neúspěšném běhu, proto se běh označí jako neúspěšný až tady: data už jsou vydaná a datum zapsané, znovu se nesestavuje
+      - name: Včasné varování (data jsou v pořádku vydaná)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          [ -s out/pamet.txt ] || exit 0
+          while read -r line; do echo "::error::Data jsou vydaná, ale dochází paměť: $line"; done < out/pamet.txt
+          exit 1
