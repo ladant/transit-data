@@ -89,16 +89,15 @@ jobs:
           # poslední stažený řád IDS JMK jako záloha pro výpadek jejich serveru (starší datum souboru = stáhne se znovu)
           mkdir -p data/cache
           if gh release download data -p src-cz-jmk.zip -O data/cache/cz-jmk.zip; then touch -d '1 day ago' data/cache/cz-jmk.zip; fi
-          # po sobě, špičky paměti se nesčítají; samostatný pid už ne (je celý v czpid), ať GitHub zbytečně nezatěžujeme. Halda 4 GB: s větším limitem V8 jen
-          # hromadí nevyčištěný odpad (Belgie 16. 12.: 7,4 GB procesu místo 4,9)
+          # po sobě, špičky paměti se nesčítají; samostatný pid už ne (je celý v czpid), ať GitHub zbytečně nezatěžujeme. S větší haldou
+          # drží V8 víc nevyčištěného odpadu (Belgie 16. 12.: 7,4 GB procesu místo 4,9), na runneru se 16 GB to nevadí
           for region in ${{ inputs.regions || 'be czpid sk' }}; do
             # hotový region se ten den znovu nesestavuje (opakované pokusy po pádu jiného regionu by zbytečně zatěžovaly GitHub)
             if [ "${{ inputs.force }}" != "true" ] && [ "$(node -p 'JSON.parse(require("fs").readFileSync("out/manifest.json")).regions[process.argv[1]]?.built?.slice(0,10) ?? ""' "$region")" = "$(date -u +%F)" ]; then
               echo "$region už je dnes sestavený, přeskakuji"; continue
             fi
-            # halda: Belgie 4 GB; Česko 6 GB (na GitHubu 17. 12. s 4 GB došla paměť, na notebooku prošlo těsně)
-            heap=4096; [ "$region" = czpid ] && heap=6144
-            if node --max-old-space-size=$heap scripts/build-timetable.mjs "$region" --days "$DAYS"; then
+            # halda 6 GB pro všechny: Česku 17. 12. a Belgii 25. 12. se 4 GB došla paměť (přes konec prázdnin je v datech prázdninový i školní řád)
+            if node --max-old-space-size=6144 scripts/build-timetable.mjs "$region" --days "$DAYS"; then
               tar -czf "out/$region.tar.gz" -C data/tt "$region"
               sha=$(sha256sum "out/$region.tar.gz" | cut -d' ' -f1)
               file="$region-${sha:0:12}.tar.gz"
