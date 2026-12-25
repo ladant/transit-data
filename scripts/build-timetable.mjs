@@ -805,7 +805,7 @@ export function readGtfsZip(buf, extra = []) {
 
 // Kolik paměti sestavení opravdu potřebuje: největší obsazení haldy hned po velkém úklidu (špička procesu obsahuje i neuklizený odpad).
 export const heapNeed = (gcs) => Math.max(0, ...gcs.filter((g) => /Mark/.test(g.gcType)).map((g) => g.afterGC.heapStatistics.usedHeapSize));
-export const HEAP_WARN = 7 / 8; // od 7 GB potřebných dat při limitu 8 GB (určil uživatel: mail jen když jde opravdu do tuhého); padá asi od 94 %
+export const HEAP_WARN = 0.8; // 6,4 z 8 GB: sváteční špička (asi 4,5) nevaruje a do pádu (asi 94 %) zbývá přes 1 GB
 export function heapWarning(region, need, limit) {
   if (need < limit * HEAP_WARN) return null;
   return `${region} potřebuje ${(need / 2 ** 30).toFixed(1)} GB paměti z ${(limit / 2 ** 30).toFixed(1)} GB (${Math.round(100 * need / limit)} %), je čas zvednout limit nebo šetřit`;
