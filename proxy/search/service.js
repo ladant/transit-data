@@ -96,7 +96,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     const table = walk && existsSync(walk) ? walk : null;
     const make = () => buildFromGtfs(zips.length > 1 ? zips : zips[0], { base, days: DAYS, keepIds: true, fills, through, walk: walkTable() ?? undefined });
     if (!cacheDir) return make();
-    const code = ['gtfs.js', 'net.js', 'transfer.js', 'pathways.js', 'walk.js', 'exit-hint.js'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+    const code = ['gtfs.js', 'net.js', 'transfer.js', 'pathways.js', 'walk.js', 'exit-hint.js', '../timetable/buckets.js'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
     const stamp = [...zips, ...code, RULES_FILE, BLOCKED_FILE, ...(table ? [table] : [])].map((f) => { const s = statSync(f); return `${basename(f)}:${s.size}:${Math.round(s.mtimeMs)}`; }).join('|');
     const name = `net-${base}-${createHash('sha1').update(`${DAYS}|${stamp}|${through?.length ?? 0}`).digest('hex').slice(0, 12)}`;
     try {

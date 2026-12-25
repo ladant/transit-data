@@ -5,7 +5,9 @@
 //    když přijede nejvýš o tolik sekund později
 // Výsledek: meta.operators [[název, web]], meta.routeOp (podle linky) a extras/<koš>.json:
 //   { idSpoje: { o?: dopravce spoje, a?: nízkopodlažní vůz jinak než u většiny linky (meta.routeWc), c?: [[dalšíSpoj, dny, musíVystoupit?]], w?: [[zastávka, naKterýČeká, s, dny]], h?: [[zastávka, kdoNaNějČeká, s, dny]] } }
-import { TRIP_BUCKETS, bucketOf } from '../proxy/timetable/buckets.js';
+import { TRIP_BUCKETS, bucketOf, shortTrip } from '../proxy/timetable/buckets.js';
+
+const tid = (prefix, id) => shortTrip(prefix + id); // stejné ID jako v záznamech spojů
 
 const CONTINUE_MAX_S = 15 * 60; // delší pauza na konečné už není „zůstanu sedět“
 const both = (a, b) => [...a].map((c, i) => (c === '1' && b[i] === '1' ? '1' : '0')).join('');
@@ -48,18 +50,18 @@ export function createExtras(table) {
       }
       for (const t of table(files['trips.txt'], ['trip_id', 'route_id', 'block_id', 'sub_agency_id', 'wheelchair_accessible'])) {
         if (!trips.has(t.trip_id)) continue;
-        if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') access.set(prefix + t.trip_id, Number(t.wheelchair_accessible));
+        if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') access.set(tid(prefix, t.trip_id), Number(t.wheelchair_accessible));
         const own = subs.get(t.route_id);
         if (own && own.length > 1) {
           const op = own.find(([sub]) => sub === t.sub_agency_id)?.[1];
-          if (op != null) tripOp.set(prefix + t.trip_id, op);
+          if (op != null) tripOp.set(tid(prefix, t.trip_id), op);
         }
-        if (t.block_id) (blocks.get(prefix + t.block_id) ?? blocks.set(prefix + t.block_id, []).get(prefix + t.block_id)).push(prefix + t.trip_id);
+        if (t.block_id) (blocks.get(prefix + t.block_id) ?? blocks.set(prefix + t.block_id, []).get(prefix + t.block_id)).push(tid(prefix, t.trip_id));
       }
       for (const r of table(files['transfers.txt'], ['from_stop_id', 'to_stop_id', 'transfer_type', 'from_trip_id', 'to_trip_id', 'max_waiting_time'])) {
         if (!r.from_trip_id || !r.to_trip_id || !trips.has(r.from_trip_id) || !trips.has(r.to_trip_id)) continue;
-        if (r.transfer_type === '5') mustAlight.add(`${prefix}${r.from_trip_id}>${prefix}${r.to_trip_id}`);
-        else if (Number(r.max_waiting_time) > 0) waits.push([prefix + r.from_trip_id, prefix + r.from_stop_id, prefix + r.to_trip_id, prefix + r.to_stop_id, Number(r.max_waiting_time)]);
+        if (r.transfer_type === '5') mustAlight.add(`${tid(prefix, r.from_trip_id)}>${tid(prefix, r.to_trip_id)}`);
+        else if (Number(r.max_waiting_time) > 0) waits.push([tid(prefix, r.from_trip_id), prefix + r.from_stop_id, tid(prefix, r.to_trip_id), prefix + r.to_stop_id, Number(r.max_waiting_time)]);
       }
     },
 

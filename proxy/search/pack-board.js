@@ -1,5 +1,6 @@
 // Odjezdová tabule a trasa spoje ze staženého balíku pro hledání: v telefonu bez spojení (web/src/offline-worker.js).
 // Proč z balíku: telefon ho už má, nic dalšího se nestahuje. Bez živých dat, bez tvaru trasy; cíl = poslední zastávka.
+import { shortTrip } from '../timetable/buckets.js';
 import { dayStart } from './live.js';
 import { platformInfo, stationOf } from './query.js';
 import { tripAccess, throughOf } from './net.js';
@@ -48,7 +49,7 @@ export function packDepartures(b, ids, from, hours = 1, tz = 'Europe/Brussels') 
 // trasa spoje jako z /v1/trip (časy zastávek v sekundách od půlnoci dne jízdy); null = spoj v balíku není
 export function packTrip(b, id) {
   const { net } = b;
-  const g = b.index.get(id);
+  const g = b.index.get(shortTrip(id)) ?? b.index.get(id); // spoj uložený v telefonu před zkrácením má plné ID
   if (g === undefined) return null;
   let p = 0, hi = net.patStart.length - 2; // vzor, do kterého spoj patří
   while (p < hi) { const m = (p + hi + 1) >>> 1; if (net.patTripStart[m] <= g) p = m; else hi = m - 1; }

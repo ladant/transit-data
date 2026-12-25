@@ -653,6 +653,7 @@ export function estimatePosition(times, coords, path, now = Date.now()) {
 
 import { countryOf, countryAt } from '../../proxy/countries.js';
 import { rideState } from '../../proxy/ride.js';
+import { sameTripId } from '../../proxy/timetable/buckets.js';
 export { rideState } from '../../proxy/ride.js';
 import { ymdPrague, pragueMs } from '../../proxy/rules.js';
 export { ymdPrague, pragueMs, RULE_TOL_MS, RULE_WINDOW_MS, weekdayOf, ruleDays, matchRule } from '../../proxy/rules.js';
@@ -710,7 +711,7 @@ export function makePin(info, { track = false, exit = null } = {}) {
 
 // ID spoje se opakuje den co den: stejný spoj = stejné ID a stejný den (odjezd podle řádu do 12 h od připnutého)
 const sameTrip = (d, pin) => d.stop === pin.stopId && (pin.tripId
-  ? d.trip === pin.tripId && !(Math.abs(Date.parse(d.scheduled) - pin.scheduledMs) > 12 * 3_600_000)
+  ? sameTripId(d.trip, pin.tripId) && !(Math.abs(Date.parse(d.scheduled) - pin.scheduledMs) > 12 * 3_600_000)
   : d.line === pin.line && d.headsign === pin.headsign && d.scheduled === pin.scheduled);
 
 // Stav připnutého spoje podle čerstvých odjezdů z jeho zastávky (před odjezdem).

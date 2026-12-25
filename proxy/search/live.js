@@ -2,6 +2,7 @@
 // zastávku, dostane vlastní vzor se skutečnými časy jen pro ten den a z původního se ten den vyřadí (zrušený se jen
 // vyřadí). Algoritmy se kvůli tomu nemění a vadit nemůže ani předjíždění (každá kopie je ve vzoru sama).
 import { fromArrays, SAVED, DAY, throughOf } from './net.js';
+import { shortTrip } from '../timetable/buckets.js';
 
 const patternOfTrips = new WeakMap(); // síť -> Int32Array: spoj -> vzor
 export function tripPattern(net) {
@@ -127,7 +128,7 @@ const dayIndex = (base, date) => Math.round((Date.UTC(+date.slice(0, 4), +date.s
 export function changesFromFeed(net, tripUpdates, { index, base, today = 0, tz, known = null, prefix = '' }) {
   const changes = [], reports = new Map(), stats = { updates: tripUpdates.length, matched: 0, unknown: 0, noSeq: 0, canceled: 0, delayed: 0, onTime: 0 };
   for (const tu of tripUpdates) {
-    const g = index.get(prefix + tu.trip?.tripId); // prefix zdroje (Slovensko: „sk:zsr:“), jako mají spoje v síti
+    const id = prefix + tu.trip?.tripId, g = index.get(shortTrip(id)) ?? index.get(id); // prefix zdroje (Slovensko: „sk:zsr:“), jako mají spoje v síti
     if (g === undefined) { stats.unknown++; continue; }
     stats.matched++;
     known?.add(g); // spoj má hlášení (i „včas“)

@@ -3,6 +3,7 @@
 // (ID -> { s: [{ g: [ID sloupků] }] }), walkBetween metry po chodnících (telefon tabulku nemá).
 import { dayStart } from './live.js';
 import { exitHint, endCars } from './exit-hint.js';
+import { shortTrip } from '../timetable/buckets.js';
 import { tripAccess, stopAccess } from './net.js';
 
 export const DAYS = 31; // hledat jde na 30 dní dopředu (okno začíná včerejškem)
@@ -192,7 +193,7 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     const refs = q.legs.map((s) => {
       const p = s.split('~');
       if (p[0] === 'w') return { type: 'walk', from: b.byId.get(p[1]), to: b.byId.get(p[2]), dep: rel(+p[3]), arr: rel(+p[4]) };
-      return { type: 'ride', tripIndex: b.index.get(p[1]), from: b.byId.get(p[2]), to: b.byId.get(p[3]), dep: rel(+p[4]) };
+      return { type: 'ride', tripIndex: b.index.get(shortTrip(p[1])) ?? b.index.get(p[1]), from: b.byId.get(p[2]), to: b.byId.get(p[3]), dep: rel(+p[4]) };
     });
     const bad = refs.some((r) => r.from === undefined || r.to === undefined || (r.type === 'ride' && r.tripIndex === undefined));
     const planner = plannerOf(b, q);

@@ -23,7 +23,7 @@ import { GCProfiler, getHeapStatistics } from 'node:v8';
 import { unzipSync, strFromU8, Unzip, UnzipInflate } from 'fflate';
 import { gtfsSeconds, localYmd, addDays, dayDiff } from '../proxy/timetable/gtfs-time.js';
 import { routeType, withoutPlatform, PLATFORM_SUFFIX } from '../proxy/format.js';
-import { TRIP_BUCKETS, bucketOf, safeId } from '../proxy/timetable/buckets.js';
+import { TRIP_BUCKETS, bucketOf, safeId, shortTrip } from '../proxy/timetable/buckets.js';
 import { pickSource } from '../proxy/timetable/source.js';
 import { czechName } from '../proxy/timetable/names.js';
 import { shapePath } from '../proxy/polyline.js';
@@ -144,6 +144,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   const svcIdx = new Map();
   const routes = [];
   const stops = {};
+  const shortSeen = new Set(); // zkrácená ID (De Lijn): shoda dvou spojů by jeden tiše přepsala, sestavení pak raději selže
   const nodes = new Map(); // uzel -> { stops: [], stopIdx: Map, trips: [], tripIdx: Map, rows: [] }
   const tripsOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
   const shapesOut = Array.from({ length: TRIP_BUCKETS }, () => ({}));
@@ -313,7 +314,11 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     function finish(tripId, t) {
       if (!t.st.length) return;
       t.st.sort((a, b) => a[1] - b[1]);
-      const id = keep(P + tripId);
+      const id = keep(shortTrip(P + tripId));
+      if (id !== P + tripId) {
+        if (shortSeen.has(id)) throw new Error(`zkrácené ID spoje se opakuje: ${id} (prodloužit HASH_KEPT v proxy/timetable/buckets.js)`);
+        shortSeen.add(id);
+      }
       const timeline = t.st.filter((s) => !(s[4] && s[5])).map((s) => [P ? keep(P + s[0]) : s[0], s[1], s[2], s[3]]);
       const train = routes[t.route]?.[1] === 'train';
       if (enrich && feed.ownsTrips && train && t.name && timeline.length) {
@@ -451,7 +456,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   if (detours) console.log(`${region}: odklony ${markDetours(tripsOut, nodes, stops, { routes, types: detours })} spojů`);
   const { operators, routeOp, routeWc, trips: extrasOut } = extras.finish({ tripsOut, services, stops, links });
   return {
-    meta: { v: 1, region, tz, built: new Date(now).toISOString(), base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}), ...(routeWc ? { routeWc } : {}) },
+    meta: { v: 1, region, tz, built: new Date(now).toISOString(), shortIds: 1, base, days, services, routes, ...(operators.length ? { operators, routeOp } : {}), ...(routeWc ? { routeWc } : {}) },
     extras: extrasOut,
     stops,
     nodes: new Map([...nodes].map(([id, n]) => [id, { stops: n.stops, trips: n.trips, rows: n.rows }])),

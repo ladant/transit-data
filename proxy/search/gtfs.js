@@ -2,6 +2,7 @@
 import { scopeOfPrefix } from '../countries.js';
 import { readFileSync } from 'node:fs';
 import { makeBuilder } from './net.js';
+import { shortTrip } from '../timetable/buckets.js';
 import { readGtfsZip, table, serviceMasks, gtfsExtended, skippedRoutes } from '../../scripts/build-timetable.mjs';
 import { routeType, withoutPlatform } from '../format.js';
 import { filterKind } from '../../web/src/core.js';
@@ -249,7 +250,7 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     const rows = Array.from(order.subarray(end[i] - count[i], end[i])).sort((x, y) => get(x, 'q') - get(y, 'q'));
     const kind = lines[tripLine.get(ids[i])]?.kind;
     if (kind === 'train' || kind === 'metro') for (const n of rows) { const s = stops[get(n, 's')]; s.rail = true; if (kind === 'train') s.train = true; }
-    builder.addTrip(idPrefix + ids[i], tripSvc.get(ids[i]), rows.map((n) => get(n, 's')), rows.map((n) => get(n, 'a')), rows.map((n) => get(n, 'd')), rows.map((n) => get(n, 'f')), rows.map((n) => get(n, 'q')), tripLine.get(ids[i]), tripWc.get(ids[i]) ?? 0);
+    builder.addTrip(shortTrip(idPrefix + ids[i]), tripSvc.get(ids[i]), rows.map((n) => get(n, 's')), rows.map((n) => get(n, 'a')), rows.map((n) => get(n, 'd')), rows.map((n) => get(n, 'f')), rows.map((n) => get(n, 'q')), tripLine.get(ids[i]), tripWc.get(ids[i]) ?? 0);
   }
 
   readTransfers(table(files['transfers.txt'], ['from_stop_id', 'to_stop_id', 'transfer_type', 'min_transfer_time', 'from_trip_id', 'to_trip_id', 'from_route_id', 'to_route_id']), { stops, stopIdx, official, links });
