@@ -15,6 +15,7 @@ import { setPriority } from 'node:os';
 import { deserializeTransfers, makeTripBased } from './tb.js';
 import { gzip, brotliCompress, brotliDecompress, constants } from 'node:zlib';
 import { promisify } from 'node:util';
+import { nodeMap, nodeAt } from '../stops-pack.js';
 import { oneByOne } from '../one-by-one.js';
 import { serialize, deserialize, withoutFar, slimFootpaths, symFootpaths, tripIndexOf } from './net.js';
 import { makePlanner } from './planner.js';
@@ -204,14 +205,14 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     if (process.env.HLEDANI_PROFIL) log(`hledání: zpoždění do sítě ${Date.now() - t} ms`);
   }
 
-  const nodesById = () => { nodes ??= new Map([appStops].flat().flatMap((file) => JSON.parse(readFileSync(file, 'utf8')).nodes).map((n) => [String(n.id), n])); return [...nodes.values()]; };
+  const nodesById = () => { nodes ??= nodeMap([appStops].flat().flatMap((file) => JSON.parse(readFileSync(file, 'utf8')).nodes)); return [...nodes.values()]; };
   // metry po chodnících mezi nejbližšími z vybraných míst, pokud je tabulka zná
   function walkBetween(a, b) {
     const table = walkTable();
     if (!table) return undefined;
     let best;
     for (const x of String(a).split(',')) for (const y of String(b).split(',')) {
-      const p = nodes.get(x), r = nodes.get(y), d = p && r ? table(p, r) : undefined;
+      const p = nodeAt(nodes, x), r = nodeAt(nodes, y), d = p && r ? table(p, r) : undefined;
       if (d !== undefined && !(d >= best)) best = d;
     }
     return best;
@@ -452,7 +453,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return a && c ? exitHint(a, c) : undefined;
   }
 
-  const knows = (nodeId) => { nodesById(); return nodes.has(String(nodeId).split(',')[0]); };
+  const knows = (nodeId) => { nodesById(); return Boolean(nodeAt(nodes, String(nodeId).split(',')[0])); };
 
   // Sestavení souborů pro server (scripts/build-search.mjs): síť a přestupy dnešních dní do cacheDir; vrací obsah search.json
   async function prepareFiles(days = [1, 2]) {

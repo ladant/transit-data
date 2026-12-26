@@ -41,12 +41,33 @@ export function withoutCommune(name, lat, lon) {
   return name;
 }
 
+// Slovensko (P42): autobus nebo MHD u nádraží se jmenuje jinak než vlak („Zvolen nákl.st.“ × „Zvolen, náklad.st.“, „Zvolen osob.st.“ × „Zvolen, AS“,
+// „Bratislava hl.st.“ × „Hlavná stanica“). Názvy jsou tu už po norm(): bez diakritiky a teček.
+const SK_STATION_M = 400; // o něco víc než MERGE_M: Žilina, Trstená a Banská Bystrica mají autobusovou stanici 365–373 m od nádraží
+const SK_TURN_M = 100; // „rázcestie k žel.st.“ bývá daleko: jen když je opravdu u nádraží
+const SK_RAIL = /(^| )(zel(ezn|eznicna)? (st|stanica|zast|zastavka|z)|zst|stn|(nakl|naklad|nakladna|os|osob|osobna|hlavna|mala) (st|stanica)|stanica)( |$)/;
+const SK_BUS = /^(.+) (as|aut st|aut stanica|autobusova stanica)( (vystup|nastup|ul .+))?$/;
+const SK_NO = /(^| )(zel|zeleznicne) (priecestie|zavory|prechod)( |$)|autobusova stanica|aut st/;
+const SK_CITY = /^(hlavna|mala|zeleznicna) stanica$/; // MHD obec v názvu nemá
+const SK_COMMON = new Set(['zel', 'zelezn', 'zeleznicna', 'stanica', 'zast', 'zastavka', 'zst', 'stn', 'razc', 'pri', 'proti', 'nad', 'pod', 'nakl', 'naklad', 'nakladna', 'osob', 'osobna', 'hlavna', 'mala']);
+const sameWord = (a, b) => a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a) || (a.length >= 5 && a.slice(0, 5) === b.slice(0, 5))); // zkratky a skloňování
+export function skStationMatch(key, trainKey, d) {
+  if (d > SK_STATION_M || (/(^| )razc/.test(key) && d > SK_TURN_M)) return false;
+  if (/(^| )nakl/.test(key) !== /(^| )nakl/.test(trainKey)) return false; // nákladní nádraží je jiné místo než osobní
+  const at = trainKey.split(' ').filter((w) => !SK_COMMON.has(w));
+  const bus = key.match(SK_BUS);
+  if (bus) { const last = bus[1].split(' ').pop(); return at.some((w) => sameWord(w, last)); } // „Púchov, Continental AS“ je firma
+  if (!SK_RAIL.test(key) || SK_NO.test(key)) return false;
+  return SK_CITY.test(key) || key.split(' ').some((w) => !SK_COMMON.has(w) && at.some((x) => sameWord(x, w)));
+}
+
 function hash(text) {
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
   return h >>> 0;
 }
 
+const nodeId = (c) => 1_000_000_000 + (hash(`${c.key}|${c.at[0].toFixed(2)}|${c.at[1].toFixed(2)}`) % 1_000_000_000);
 const top = (counts, n) => [...counts].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
 const add = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
 
@@ -134,15 +155,16 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
   }
 
   // MHD před nádražím se jmenuje jinak než stanice („Namur Gare“, „Gare du Midi“, „Antwerpen Centraal Station“)
+  const sk = meta.region === 'sk';
   const all = [...byName.values()];
   const trains = all.flat().filter((c) => c.s.some((s) => s.t === 'train'));
   for (const list of all) {
     for (const c of [...list]) {
-      if (c.s.some((s) => s.t === 'train') || !STATION_WORD.test(c.key)) continue;
+      if (c.s.some((s) => s.t === 'train') || (!sk && !STATION_WORD.test(c.key))) continue;
       let best = null;
       for (const t of trains) {
-        const d = Math.min(...t.s.map((s) => dist(s.a, c.at))); // k nejbližšímu nástupišti
-        if (d <= STATION_M && (!best || d < best.d)) best = { t, d };
+        const d = sk ? Math.min(...t.s.filter((s) => s.t === 'train').flatMap((s) => c.s.map((o) => dist(s.a, o.a)))) : Math.min(...t.s.map((s) => dist(s.a, c.at))); // k nejbližšímu nástupišti
+        if ((sk ? skStationMatch(c.key, t.key, d) : d <= STATION_M) && (!best || d < best.d)) best = { t, d };
       }
       if (!best) continue;
       for (const s of c.s) s.n ??= c.name;
@@ -150,6 +172,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
       for (const [ln, n] of c.lines) best.t.lines.set(ln, (best.t.lines.get(ln) ?? 0) + n);
       best.t.other.add(c.name);
       for (const alt of c.other) best.t.other.add(alt);
+      if (sk) (best.t.was ??= []).push(nodeId(c));
       list.splice(list.indexOf(c), 1);
     }
   }
@@ -158,7 +181,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
   const out = [];
   const clusters = [...byName.values()].flat().sort((a, b) => a.key.localeCompare(b.key) || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   for (const c of clusters) {
-    let id = 1_000_000_000 + (hash(`${c.key}|${c.at[0].toFixed(2)}|${c.at[1].toFixed(2)}`) % 1_000_000_000);
+    let id = nodeId(c);
     while (used.has(id)) id++;
     used.add(id);
     const mean = (i) => Math.round((c.s.reduce((sum, s) => sum + s.a[i], 0) / c.s.length) * 1e5) / 1e5;
@@ -166,6 +189,7 @@ export function appStops({ meta, stops, nodes, aliases = new Map(), nlNames = ne
     const node = { id, n: c.name, lat: mean(0), lon: mean(1), s: c.s };
     if (c.other.size) node.o = [...c.other];
     if (c.nl) node.nl = c.nl; // název v nizozemštině (n je francouzsky): aplikace v nizozemštině ukáže ten
+    if (c.was) node.was = c.was; // čísla uzlů, které se sem přidaly: oblíbené a odkazy na ně dál platí
     if (c.lines.size) node.l = top(c.lines, 8);
     const x = placesOf(node); // místa uzlu, která stojí jinde (nádraží a autobusy před ním)
     if (x) node.x = x;

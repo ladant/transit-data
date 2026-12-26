@@ -33,6 +33,14 @@ function place(n) {
   return c;
 }
 
+// Uzly podle čísla. `was` = čísla uzlů, které se do jiného přidaly (P42): telefon se starším seznamem nebo oblíbenou je může poslat dál.
+export function nodeMap(list) {
+  const map = new Map(list.map((n) => [String(n.id), n]));
+  map.was = new Map(list.flatMap((n) => (n.was ?? []).map((id) => [String(id), n])));
+  return map;
+}
+export const nodeAt = (map, id) => map.get(String(id)) ?? map.was?.get(String(id));
+
 export function packStops(data) {
   const dict = () => {
     const list = [];
@@ -61,7 +69,7 @@ export function packStops(data) {
     c.count.push(node.s.length);
     c.lines.push((node.l ?? []).map((l) => lineNames.of(l)));
     const extra = {};
-    for (const key of ['m', 'o', 'x', 'nl']) if (node[key]) extra[key] = node[key];
+    for (const key of ['m', 'o', 'x', 'nl', 'was']) if (node[key]) extra[key] = node[key];
     c.extra.push(Object.keys(extra).length ? extra : 0);
     lastLat = lat;
     lastLon = lon;

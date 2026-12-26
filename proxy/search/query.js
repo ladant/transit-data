@@ -2,6 +2,7 @@
 // ready() dá připravený balík { base, net, stops, byId, platformNo, planner, index, known }, nodes() mapu uzlů aplikace
 // (ID -> { s: [{ g: [ID sloupků] }] }), walkBetween metry po chodnících (telefon tabulku nemá).
 import { dayStart } from './live.js';
+import { nodeAt } from '../stops-pack.js';
 import { exitHint, endCars } from './exit-hint.js';
 import { shortTrip } from '../timetable/buckets.js';
 import { tripAccess, stopAccess } from './net.js';
@@ -78,7 +79,7 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
   function platforms(b, nodeId) {
     const found = new Set();
     // víc uzlů („Jihlava, kterékoli nádraží“): ID oddělená čárkou
-    for (const one of String(nodeId).split(',')) for (const s of nodes().get(one)?.s ?? []) for (const id of s.g) { const i = b.byId.get(id); if (i !== undefined) found.add(i); }
+    for (const one of String(nodeId).split(',')) for (const s of nodeAt(nodes(), one)?.s ?? []) for (const id of s.g) { const i = b.byId.get(id); if (i !== undefined) found.add(i); }
     return found;
   }
 
