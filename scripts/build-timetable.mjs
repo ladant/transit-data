@@ -33,6 +33,7 @@ import { loadOsmStops, loadGeoNamesTowns, townFuzzy, namesakes, osmIndex, osmLoc
 import { loadRailNet, railShape } from './rail-shapes.mjs';
 import { appStops, fixPlaces, mergeBase } from './app-stops.mjs';
 import { packStops } from '../proxy/stops-pack.js';
+import { keepValid } from './gtfs-keep.mjs';
 import { createExtras } from './trip-extras.mjs';
 import { resolveRegion } from '../proxy/timetable/regions.js';
 import { markDetours } from './detours.mjs';
@@ -827,7 +828,7 @@ async function main() {
   const config = resolveRegion(JSON.parse(await readFile(join(root, 'config', 'regions.json'), 'utf8')), regionId);
   if (!config) throw new Error(`neznámý region ${regionId}`);
   const out = opt('out') ?? join(root, 'data', 'tt');
-  const feeds = [];
+  const feeds = [], later = {}; // later: předpona zdroje -> od kdy platí jeho řád (dřívější nemáme)
   const places = loadPlaces(root), known = new Map(); // ručně ověřené polohy
   const stopTexts = []; // zdroje s geoFill: texty stops.txt (doplnění chybějících souřadnic)
   const routeIds = new Map(); // zdroj -> route_id (pro onlyMissingFrom)
@@ -841,7 +842,9 @@ async function main() {
     if (local) src = null;
     else if (feed.catalog) src = [await catalogUrl(feed.catalog).catch(async (e) => { if (existsSync(path)) { console.log(`::warning::${e.message}, beru dřív stažený soubor`); return 'cache'; } throw e; }), {}];
     else src = pickSource(feed, process.env);
-    const buf = local ? await readFile(path) : src[0] === 'cache' ? await readFile(path) : await loadZip(...src, path);
+    let buf = local ? await readFile(path) : src[0] === 'cache' ? await readFile(path) : await loadZip(...src, path);
+    // řád, který začíná až v budoucnu, se složí s posledním platným (gtfs-keep.mjs)
+    if (!local) { const kept = await keepValid(feed.id, buf, localYmd(Date.now(), config.tz), join(root, 'data', 'cache')); buf = kept.buf; if (kept.later && feed.prefix) later[feed.prefix] = kept.later; }
     // tady jen to málo, co potřebují další zdroje; celý zdroj se rozbalí až v buildRegion (open)
     const files = pickFiles(buf, feed.geoFill || places?.[feed.id] ? ['routes.txt', 'route_sub_agencies.txt', 'stops.txt'] : ['routes.txt', 'route_sub_agencies.txt']);
     if (places?.[feed.id] && !feed.geoFill) known.set(feed.id, knownPlaces(feed.id, files['stops.txt'], places));
@@ -872,6 +875,7 @@ async function main() {
   const t1 = Date.now();
   const built = buildRegion({ region: regionId, tz: config.tz, feeds, days: Number(opt('days')) || config.days, detours: Array.isArray(config.detours) ? config.detours : null, railNet });
   built.appStops = config.appStops === true;
+  if (Object.keys(later).length) built.meta.later = later; // server to pošle s odjezdy, aplikace pak netvrdí, že nic nejede
   built.stopsBase = config.stopsBase ?? null;
   // EXPLORE_STOPS_PID apod.: jiná adresa seznamu zastávek (vlastní server místo testovací aplikace)
   built.exploreStops = process.env[`EXPLORE_STOPS_${regionId.toUpperCase()}`] ?? config.exploreStops ?? null;

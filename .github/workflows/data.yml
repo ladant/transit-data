@@ -75,6 +75,15 @@ jobs:
           key: rail-${{ github.run_id }}
           restore-keys: rail-
 
+      # poslední platný řád každého menšího zdroje (scripts/gtfs-keep.mjs): když dopravce zveřejní jen budoucí, do jeho začátku platí tenhle. Ukládá se
+      # hned po sestavení a i po chybě jiného regionu; asi 190 MB, GitHub drží 10 GB a nejstarší maže sám
+      - uses: actions/cache/restore@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          path: data/cache/posledni
+          key: posledni-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: posledni-
+
       - name: Sestavit a vydat
         if: steps.gate.outputs.run == 'true' && inputs.only_search != true
         env:
@@ -112,6 +121,13 @@ jobs:
           done
           if [ -f data/cache/cz-jmk.zip ]; then cp data/cache/cz-jmk.zip out/src-cz-jmk.zip; gh release upload data out/src-cz-jmk.zip --clobber; fi
           exit $failed
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.gate.outputs.run == 'true' && inputs.only_search != true
+        continue-on-error: true
+        with:
+          path: data/cache/posledni
+          key: posledni-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Hledání spojení: hotová síť a předpočítané přestupy pro server (server je jen stáhne; sám by je stavěl hodiny a gigabajty).
       # Běží po datech ze stejných zdrojů (zipy v data/cache), jednou denně a síť; „cz“ je Česko i Slovensko. Tabulky chůze po chodnících
