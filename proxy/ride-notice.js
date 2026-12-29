@@ -28,6 +28,14 @@ export const bareName = (name) => String(name ?? '').replace(PERRON, '');
 export const namePlat = (name) => PERRON.exec(String(name ?? ''))?.[1] ?? null;
 
 export const normPlat = (p) => (p == null || String(p).trim() === '' ? null : String(p).trim().toUpperCase());
+// Táž kolej zapsaná různě podrobně není změna: „2“ × „2/2“ (nástupiště/kolej, Správa železnic), „5“ × „5S“ (sever/jih, PID).
+// 29. 12. v Havlíčkově Brodě karta kvůli tomu blikala mezi „kolej 2“ a „změna koleje“.
+export function samePlat(a, b) {
+  const [x, y] = [normPlat(a), normPlat(b)];
+  if (!x || !y || x === y) return x === y;
+  const [s, l] = x.length < y.length ? [x, y] : [y, x];
+  return (l.includes('/') && !s.includes('/') && l.split('/').includes(s)) || (/^\d+$/.test(s) && (l === `${s}S` || l === `${s}J`));
+}
 const PLATFORM_S = 10 * 60;
 const BACK_MS = 2 * 60_000;
 
@@ -114,7 +122,7 @@ export function rideNotices(ride, st, sent, now, leadIn, ctx = {}) {
     // potvrzená plánovaná (platformOk) po změně = návrat na původní: taky změna
     const plat = board.platformLive || board.platformOk ? normPlat(board.platform) : null;
     if (plat && plat !== known) {
-      if (known && departIn <= PLATFORM_S) out.push({ type: 'platform', from: known, to: plat });
+      if (known && !samePlat(plat, known) && departIn <= PLATFORM_S) out.push({ type: 'platform', from: known, to: plat });
       sent.plat = plat;
     } else if (sent.plat === undefined) sent.plat = known;
     // pěšky na zastávku: „vyraz“ s malou rezervou; „brzy jede“ pak po něm už nic neřekne

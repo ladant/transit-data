@@ -20,6 +20,7 @@
 //     predicted: ISO | null,           // odhad s ohledem na zpoždění
 //     delay: sekundy | null,           // null = není živá informace
 //     realtime: boolean,               // true = živě, false = jen podle řádu
+//     run: true,                       // jen u nulového zpoždění víc než hodinu předem: spoj už jede
 //     canceled: boolean,
 //     night: boolean
 //   }]

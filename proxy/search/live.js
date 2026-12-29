@@ -3,6 +3,7 @@
 // vyřadí). Algoritmy se kvůli tomu nemění a vadit nemůže ani předjíždění (každá kopie je ve vzoru sama).
 import { fromArrays, SAVED, DAY, throughOf } from './net.js';
 import { shortTrip } from '../timetable/buckets.js';
+import { unknownZeros } from '../timetable/zeros.js';
 
 const patternOfTrips = new WeakMap(); // síť -> Int32Array: spoj -> vzor
 export function tripPattern(net) {
@@ -125,7 +126,7 @@ const dayIndex = (base, date) => Math.round((Date.UTC(+date.slice(0, 4), +date.s
 // GTFS-RT TripUpdates (z decodeFeed) -> changes. Stejná pravidla jako tabule (realtime.js): zpoždění platí od zastávky
 // s hlášením dál, dokud ho nepřepíše další; před prvním hlášením platí to první. Časy se nesmí vracet zpět.
 //   index: Map ID spoje -> g; base: den 0 okna (YYYYMMDD); today: den okna pro hlášení bez data
-export function changesFromFeed(net, tripUpdates, { index, base, today = 0, tz, known = null, prefix = '' }) {
+export function changesFromFeed(net, tripUpdates, { index, base, today = 0, tz, known = null, prefix = '', zeroUnknown = false, now = Date.now() }) {
   const changes = [], reports = new Map(), stats = { updates: tripUpdates.length, matched: 0, unknown: 0, noSeq: 0, canceled: 0, delayed: 0, onTime: 0 };
   for (const tu of tripUpdates) {
     const id = prefix + tu.trip?.tripId, g = index.get(shortTrip(id)) ?? index.get(id); // prefix zdroje (Slovensko: „sk:zsr:“), jako mají spoje v síti
@@ -144,6 +145,11 @@ export function changesFromFeed(net, tripUpdates, { index, base, today = 0, tz, 
       midnight ??= dayStart(base, di, tz);
       return Math.round(u[timeKey] - midnight - sched);
     };
+    if (zeroUnknown && ups.some((u) => (u.dep ?? u.arr) > 0)) { // nula místo „nevím“ (ŽSR, timetable/zeros.js): stejně jako na tabuli
+      const at = new Map(s.seq.map((q, i) => [q, i])), list = ups.filter((u) => at.has(u.seq));
+      const fill = unknownZeros(list.map((u) => ({ arr: s.arr[at.get(u.seq)], dep: s.dep[at.get(u.seq)], da: u.arr, dd: u.dep })), now / 1000 - dayStart(base, di, tz));
+      list.forEach((u, i) => { if (fill[i] !== null) ups[ups.indexOf(u)] = { ...u, arr: fill[i], dep: fill[i] }; });
+    }
     const arr = s.arr.slice(), dep = s.dep.slice(), flags = s.flags.slice();
     let k = -1, carried = null, changed = false, prev = 0;
     const repA = new Array(dep.length).fill(null), repD = new Array(dep.length).fill(null); // hlášená zpoždění po zastávkách (pro dvojče vlaku přes hranici, twins.js)

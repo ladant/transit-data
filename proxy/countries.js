@@ -79,3 +79,6 @@ export function borderOf(region) {
   const b = BORDERS.find((x) => x.home === region || x.guest === region);
   return b ? { other: b.home === region ? b.guest : b.home, isGuest: b.guest === region } : null;
 }
+
+// od jakého slovenského zpoždění neplatí samé nuly z české strany (crossborder.js stripCzZeros, search/twins.js)
+export const SK_LATE_S = 120;

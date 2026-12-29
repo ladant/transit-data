@@ -248,6 +248,66 @@ export function mergeBase(list, base) {
   return { ...list, nodes: [...nodes, ...added], lines };
 }
 
+// Česko (P57): zastávka, která se jmenuje jako nádraží nebo terminál a stojí u nástupiště vlaku, patří do uzlu stanice („Jihlava, Městské nádraží“
+// × „Jihlava město“, „Havlíčkův Brod, Dopravní terminál“). Obecné pravidlo, žádný seznam měst; návrh a čísla v docs/NAZVY.md.
+// Až po mergeBase: uzly ze seznamu PID se nikam nepřidávají (PID si je skládá sama), jen se k nim smí připojit cizí zastávka.
+const CZ_STATION_M = 360; // rozhodl uživatel 29. 12.: Brno, Hlavní nádraží (viz i stejné jméno níže)
+const CZ_NEAR_M = 100; // rozcestí, „u nádraží“, „pod žel.st.“: jen když je opravdu u nádraží
+const CZ_STATION = /(^| )(nadr|nadrazi|(zel|zeleznicni) (st|stan|stanice|zast|zastavka|nadr|nadrazi)|hl n|hln|zst|zast cd|cd|autobusove (st|stanoviste|nadrazi)|aut (nadr|st|stan|nadrazi)|terminal|dopravni uzel)( |$)|autobusoveho nadrazi/;
+const CZ_NO = /(^| )(prejezd|zavory|nadrazni|nakl|nakladove|nakladni|podjezd|podchod|zadni|stare nadrazi)( |$)/;
+const CZ_BESIDE = /(^| )(rozc|odb|sidl)( |$)|(^| )(u|k|ke|pod|nad|za|naproti) (\S+ )?(nadr|nadrazi|zel|zeleznicni|aut|autobusoveho|terminalu)( |$)/;
+const CZ_RAIL = /(^| )(zel|zeleznicni) (st|stanice|zast|zastavka)( |$)/;
+export function czStationMatch(name, d) {
+  const key = norm(name);
+  return CZ_STATION.test(key) && !CZ_NO.test(key) && d <= (CZ_BESIDE.test(key) ? CZ_NEAR_M : CZ_STATION_M);
+}
+export function joinStations(list, base = new Set()) {
+  const isTrain = (n) => n.s.some((s) => s.t === 'train');
+  const rails = (n) => n.s.filter((s) => s.t === 'train').map((s) => s.a);
+  const grid = new Map(); // čtverec ~1 km -> [[uzel, místo nástupiště]]
+  const cell = (a, i = 0, j = 0) => `${Math.round(a[0] * 100) + i}|${Math.round(a[1] * 100) + j}`;
+  for (const n of list.nodes) for (const a of isTrain(n) ? rails(n) : []) (grid.get(cell(a)) ?? grid.set(cell(a), []).get(cell(a))).push([n, a]);
+  const nearest = (n, ok) => {
+    let best = null;
+    for (const s of n.s) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [t, a] of grid.get(cell(s.a, i, j)) ?? []) {
+      const d = t !== n && !gone.has(t) && ok(t) ? dist(s.a, a) : Infinity;
+      if (d <= CZ_STATION_M && !(best?.d <= d)) best = { t, d };
+    }
+    return best;
+  };
+  const gone = new Set(), touched = new Set();
+  const join = (n, to) => {
+    to.s.push(...n.s.map((s) => (s.n || n.n === to.n ? s : { ...s, n: n.n })));
+    if (n.l) to.l = [...new Set([...(to.l ?? []), ...n.l])].slice(0, 8);
+    to.o = [...new Set([...(to.o ?? []), ...(n.o ?? []), ...(norm(n.n) === norm(to.n) ? [] : [n.n])])];
+    to.was = [...(to.was ?? []), n.id, ...(n.was ?? [])]; // oblíbené a odkazy na staré číslo dál platí
+    gone.add(n);
+    touched.add(to);
+  };
+  // táž stanice dvakrát (IDS JMK „Vyškov, železniční stanice“ × CZPTT „Vyškov na Moravě“): dřív než autobusy, ať mají jen jednu
+  const word = (n) => norm(n.n).split(' ')[0].slice(0, 5);
+  for (const n of list.nodes) {
+    if (base.has(n.id) || !isTrain(n) || !CZ_RAIL.test(norm(n.n))) continue;
+    const to = nearest(n, (t) => !CZ_RAIL.test(norm(t.n)) && (word(t) === word(n) || norm(n.n).split(' ').some((w) => w.length > 4 && norm(t.n).startsWith(w))));
+    if (to) join(n, to.t);
+  }
+  for (const n of list.nodes) {
+    if (base.has(n.id) || gone.has(n) || isTrain(n) || !CZ_STATION.test(norm(n.n))) continue;
+    const to = nearest(n, () => true);
+    if (to && czStationMatch(n.n, to.d)) join(n, to.t);
+  }
+  // úplně stejné jméno (Brno, Hlavní nádraží, zastávka 12: od vlaku 394 m, od ostatních zastávek téhož nádraží 166 m): měří se ke kterékoli zastávce stanice
+  const named = new Map();
+  for (const n of list.nodes) if (isTrain(n) && !gone.has(n) && CZ_STATION.test(norm(n.n))) (named.get(norm(n.n)) ?? named.set(norm(n.n), []).get(norm(n.n))).push(n);
+  for (const n of list.nodes) {
+    if (base.has(n.id) || gone.has(n) || isTrain(n)) continue;
+    const to = (named.get(norm(n.n)) ?? []).find((t) => t.s.some((a) => n.s.some((b) => dist(a.a, b.a) <= CZ_STATION_M)));
+    if (to) join(n, to);
+  }
+  for (const n of touched) { const x = placesOf(n); if (x) n.x = x; else delete n.x; }
+  return { ...list, nodes: list.nodes.filter((n) => !gone.has(n)) };
+}
+
 // Letiště Praha stálo ve třech položkách a dvě z nich aplikace dávala do Kněževsi (zkouška 14. 12.): terminály se najdou
 // i pod jménem letiště a autobusová zastávka z CIS JŘ se stejným místem se přidá k Terminálu 1.
 const SAME_PLACE = [{ nodes: ['Terminál 1', 'Terminál 2'], also: 'Letiště Václava Havla', extra: 'Praha, Letiště Václava Havla', at: [50.106, 14.268] }];

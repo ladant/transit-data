@@ -53,6 +53,48 @@ export function nodeNearest(node, lat, lon) {
   return best;
 }
 
+// Rozlehlý uzel (Náměstí Republiky / Masarykovo nádraží, Karlovo / Palackého náměstí): různě pojmenovaná místa aspoň 150 m od sebe.
+// Chůze se u něj počítá ke každému místu zvlášť (P58); jinde stačí jedna pro celý uzel.
+const WIDE_M = 150;
+export function wideParts(node) {
+  const x = node?.x ?? [];
+  return x.some((a, i) => x.some((b, j) => j > i && a[2] !== b[2] && distance(a[0], a[1], b[0], b[1]) >= WIDE_M)) ? x : null;
+}
+// Části rozlehlého uzlu pro tabuli: [{ name, ids: Set(sloupky) }], místa do 150 m od sebe jsou jedna část. Jinak [].
+export function nodeAreas(node) {
+  const x = wideParts(node);
+  if (!x) return [];
+  const areas = [];
+  const count = new Map(); // místo -> počet sloupků: část se jmenuje podle toho, kde jich je nejvíc
+  const near = (a, list) => list.reduce((m, p) => (distance(a[0], a[1], p[0], p[1]) < distance(a[0], a[1], m[0], m[1]) ? p : m));
+  for (const s of node.s) if (s.a) { const p = near(s.a, x); count.set(p, (count.get(p) ?? 0) + 1); }
+  const last = (name) => name.split(',').at(-1).trim(); // „Bratislava, Gagarinova“ a „Gagarinova“ je totéž místo
+  for (const p of [...count.keys()].sort((a, b) => count.get(b) - count.get(a))) {
+    const area = areas.find((a) => distance(a.at[0], a.at[1], p[0], p[1]) < WIDE_M || a.names.some((n) => last(n) === last(p[2])));
+    if (area) { area.places.push(p); area.names.push(p[2]); } else areas.push({ at: p, names: [p[2]], places: [p] });
+  }
+  if (areas.length < 2) return [];
+  const of = new Map(areas.flatMap((a) => a.places.map((p) => [p, a])));
+  for (const a of areas) a.ids = new Set();
+  for (const s of node.s) if (s.a) for (const id of s.g) of.get(near(s.a, x)).ids.add(id);
+  // „Praha Masarykovo nádraží“ → „Masarykovo nádraží“, když se tak v té části něco jmenuje
+  return areas.map((a) => ({ name: nodeTitle(a.names.filter((n) => a.names[0].endsWith(n)).sort((p, q) => p.length - q.length)[0], node).title, ids: a.ids }));
+}
+// Odhad chůze v sekundách: vzdušná čára + 30 %, 1,2 m/s, celé minuty
+export const walkSec = (m) => (m < 60 ? 0 : Math.ceil((m * 1.3) / 1.2 / 60) * 60);
+// Vybrané místo rozlehlého uzlu jako začátek cesty: [{ id, sec, lat, lon }], samo 0 s, ostatní místa s chůzí. Jinak null.
+export function walkFromPart(node, name) {
+  const x = wideParts(node);
+  const mine = x?.filter((p) => p[2] === name || fullName(p[2]) === name || nodeTitle(p[2], node).title === name) ?? [];
+  if (!mine.length || mine.length === x.length) return null;
+  return x.map((p) => ({ id: node.id, lat: p[0], lon: p[1], sec: mine.includes(p) ? 0 : walkSec(Math.min(...mine.map((m) => distance(m[0], m[1], p[0], p[1])))) }));
+}
+// Chůze od polohy k uzlu: jeden údaj, u rozlehlého uzlu ke každému místu zvlášť
+export function walkToNode(node, dist, gps) {
+  const x = wideParts(node);
+  return x ? x.map((p) => ({ id: node.id, lat: p[0], lon: p[1], sec: walkSec(distance(gps.lat, gps.lon, p[0], p[1])) })) : [{ id: node.id, sec: walkSec(dist) }];
+}
+
 // k nejbližších uzlů k bodu: [{ node, dist, name }], name = název nejbližší části uzlu.
 export function nearestNodes(nodes, lat, lon, k = 4) {
   const best = [];
@@ -359,6 +401,75 @@ export function splitTown(name, town) {
   if (town && name.startsWith(`${town},`)) return { title: name.slice(town.length + 1).trim(), town };
   return { title: name, town: town ?? null };
 }
+// Název zastávky uzlu na obrazovku: { title, town }, town = obec do podtitulku (null, když už je v názvu). node.full = obec v názvu
+// nechat (jen slovenské linkové autobusy, geo.js attachTowns); všude jinde se odděluje jako dřív.
+// max = nejvíc znaků, které se na místo vejdou: delší název se rozdělí, jinak by se uřízl konec, podle kterého se zastávky liší
+// Pravidla (docs/NAZVY.md): obecný název nestojí sám („Humpolec, aut. nádr.“) a obec se neopakuje („Jihlava město“ / nic).
+export function nodeTitle(name, node, max = Infinity) {
+  const cut = splitTown(name, node?.m);
+  if (cut.title === name) return startsWithTown(name, cut.town) ? { title: name, town: null } : cut;
+  if ((node?.full && name.length <= max) || isGeneric(cut.title)) return { title: fullName(name), town: null };
+  return { title: fullName(cut.title), town: cut.town };
+}
+// celé jméno na jeden řádek (Cesty, Sledované): jak ho píše zdroj, jen s mezerou za čárkou
+export const fullName = (name) => name.replace(/\s*,\s*/g, ', ');
+const startsWithTown = (name, town) => { const a = normWords(name), b = town ? normWords(town) : []; return b.length > 0 && b.every((w, i) => a[i] === w); };
+
+// Obecné názvy (škola, rozc., aut.nádr., Pražská): stejné místo aspoň v 10 obcích. Pozná se ze seznamu zastávek, žádný seznam slov ani měst.
+const GENERIC_TOWNS = 10;
+const genericKey = (place) => place.replace(/\s+/g, '').toLowerCase();
+let generic = new Set();
+export function learnGeneric(nodes) {
+  const towns = new Map();
+  for (const { n } of nodes) {
+    const i = n.indexOf(',');
+    if (i < 0) continue;
+    const k = genericKey(n.slice(i + 1));
+    const set = towns.get(k) ?? towns.set(k, new Set()).get(k);
+    if (set.size < GENERIC_TOWNS) set.add(n.slice(0, i));
+  }
+  generic = new Set([...towns].filter(([, set]) => set.size >= GENERIC_TOWNS).map(([k]) => k));
+  return generic.size;
+}
+const isGeneric = (place) => generic.has(genericKey(place));
+
+// Cíl spoje k zobrazení: CHAPS píše „Praha,Zličín“ bez mezery. Jen na obrazovku; uložené oblíbené a pravidla porovnávají původní text.
+export const headText = (head) => (typeof head === 'string' ? head.replace(/,(?=\p{L})/gu, ', ') : head);
+
+const plainName = (name) => name.replace(/\s*\([^)]*\)/g, '').trim(); // „Anděl (ul. Plzeňská)“
+// Jméno zastávky ve společném uzlu, jen když se liší od záhlaví (title): pod „Jihlava město“ má trolejbus „Městské nádraží“, vlak nic.
+export function stopLabel(stop, node, title) {
+  const name = plainName(stop?.n ?? node.n);
+  if (!node.m && name.includes(',')) node = { ...node, m: name.split(',')[0].trim() }; // než se načtou obce
+  const own = nodeTitle(name, node).title;
+  const same = new Set([title, `${node.m ?? ''} ${title}`, splitTown(title, node.m).title].map(normalize));
+  // „Brno, Královo Pole, nádraží“ pod „Královo Pole, nádraží“ je totéž jméno, jen s městem navíc
+  return [own, name, splitTown(name, node.m).title].some((x) => same.has(normalize(x))) || normalize(name).endsWith(` ${normalize(title)}`) ? null : own;
+}
+// Malý řádek pod záhlavím: obec, a když už je nahoře, jiná jména zastávek v uzlu (nejvýš dvě).
+export function nodeSub(name, node, title = nodeTitle(name, node).title) {
+  const { town } = nodeTitle(name, node);
+  if (town) return town;
+  return [...new Set(node.s.map((s) => stopLabel(s, node, title)).filter(Boolean))].slice(0, 2).join(' · ') || null;
+}
+// Okres do malého řádku; „Město Brno“ u „Královo Pole, nádraží“ je prostě Brno, a u „Brno hlavní nádraží“ nic
+export function okresLabel(node, title) {
+  const city = node.ok?.match(/^Město (.+)$/)?.[1];
+  if (!node.ok || ` ${normalize(title)} `.includes(` ${normalize((city ?? node.ok).replace(/-město$/, ''))} `)) return null;
+  return city ? { city } : { okres: node.ok };
+}
+// „ze zastávky Dům kultury, Jihlava“: zastávka vždy první, obec za ní (jen když ji zdroj píše)
+export function fromName(stop, node) {
+  const name = stop.n ?? node.n;
+  const { title, town } = nodeTitle(name, node);
+  return town && name.startsWith(`${town},`) ? `${title}, ${town}` : title;
+}
+// Jména na ose spoje: [{ title, town }]. Zastávka první, obec za ní, jen když spoj jede přes víc obcí (pozná se z něj samého).
+export function axisNames(names) {
+  const parts = names.map((n) => { const i = n.indexOf(','); return i < 0 ? { town: n, rest: null } : { town: n.slice(0, i).trim(), rest: n.slice(i + 1).trim() }; });
+  const many = new Set(parts.map((p) => p.town)).size > 1;
+  return parts.map((p, i) => (p.rest === null || isGeneric(p.rest) ? { title: fullName(names[i]), town: null } : { title: fullName(p.rest), town: many ? p.town : null }));
+}
 
 // ---------- odjezdy ----------
 
@@ -390,12 +501,16 @@ function rowsOf(node, departures, favs) {
     out.push({
       stop, key: stopKey(stop), line: d.line, type: d.type, headsign: d.headsign, name: d.name ?? null, night: Boolean(d.night),
       platform: platOf(d) ?? stop.p ?? null, platformLive: Boolean(d.platformLive), ...(d.platformOk ? { platformOk: true } : {}), favLine, favStop, fav: favLine || favStop,
-      t: depTime(d), realtime: Boolean(d.realtime), delay: d.delay ?? null, canceled: Boolean(d.canceled),
+      t: depTime(d), realtime: isLive(d), delay: d.delay ?? null, canceled: Boolean(d.canceled),
       trip: d.trip ?? null, scheduled: d.scheduled, stopId: d.stop, partial: Boolean(d.partial), ends: d.ends ?? null, detour: Boolean(d.detour), diverted: Boolean(d.diverted), theory: Boolean(d.theory), color: d.color ?? null, via: d.via ?? null, viaDetour: d.viaDetour ?? null, textColor: d.textColor ?? null, nextStop: d.nextStop ?? null,
     });
   }
   return out.sort((a, b) => a.t - b.t);
 }
+
+// Živý údaj, ne řád: nulu u spoje za víc než hodinu posílá zdroj předem každému (Jihlava město, vlak ve 3:35 byl večer „živě“).
+// Spoj, který už jede (run ze serveru), ji má doopravdy: vlak na cestě dvě hodiny a včas je živý i hodinu před mou stanicí.
+export const isLive = (d, now = Date.now()) => Boolean(d.realtime) && (Boolean(d.delay) || Boolean(d.run) || depTime(d) - now < 3_600_000);
 
 const lineDir = (r) => `${r.key}|${r.line}|${r.headsign}`;
 
@@ -603,7 +718,7 @@ export function tripTimeline(trip, { stopId, name = null, scheduled, delay = nul
     sched: s.sched, pred: s.eta ?? s.sched + lastShift, passed: s.passed, mine: i === st.mine, skipped: s.skipped, ...(s.approx ? { approx: true } : {}), ...(s.carrier != null ? { carrier: s.carrier } : {}), off: Boolean(raw[i].off), notice: Boolean(raw[i].notice), ...(raw[i].notice === 'detour' ? { moved: true } : {}),
   }));
   const v = trip.vehicle;
-  const ended = v?.state === 'after_track' || (st.at && st.cur >= n - 1) || (st.source === 'schedule' && st.stops[n - 1].sched + 30 * 60_000 < now);
+  const ended = v?.state === 'after_track' || (st.at && st.cur >= n - 1) || (st.source === 'schedule' && Math.max(st.stops[n - 1].sched, st.stops[n - 1].eta ?? 0) + 30 * 60_000 < now);
   if (ended) for (const s of stops) s.passed = true;
   const vehicle = st.pos < 0 ? -1 : st.at || st.next < 0 ? st.cur : st.next;
   return {
@@ -652,7 +767,7 @@ export function estimatePosition(times, coords, path, now = Date.now()) {
 }
 
 import { countryOf, countryAt } from '../../proxy/countries.js';
-import { rideState } from '../../proxy/ride.js';
+import { rideOver, rideState } from '../../proxy/ride.js';
 import { sameTripId } from '../../proxy/timetable/buckets.js';
 export { rideState } from '../../proxy/ride.js';
 import { ymdPrague, pragueMs } from '../../proxy/rules.js';
@@ -662,10 +777,12 @@ export { ymdPrague, pragueMs, RULE_TOL_MS, RULE_WINDOW_MS, weekdayOf, ruleDays, 
 export function platTrack(state, initial, seen) {
   const cur = state?.cur ?? initial ?? null;
   if (!seen || (cur && normPlat(cur) === normPlat(seen))) return null;
+  // táž kolej podrobněji („2“ → „2/2“): zapsat, ale změna to není; stručnější zápis nic nemění
+  if (cur && samePlat(cur, seen)) return String(seen).length > String(cur).length ? { cur: String(seen), was: state?.was ?? null } : null;
   return { cur: String(seen), was: cur };
 }
-export { rideNotices, noticeFor, VIBRATE, normPlat, bareName, xferToText } from '../../proxy/ride-notice.js';
-import { bareName, namePlat, normPlat } from '../../proxy/ride-notice.js';
+export { rideNotices, noticeFor, VIBRATE, normPlat, samePlat, bareName, xferToText } from '../../proxy/ride-notice.js';
+import { bareName, namePlat, normPlat, samePlat } from '../../proxy/ride-notice.js';
 export { normalizeLead, adjustLead, LEAD_DEFAULT } from '../../proxy/lead.js';
 
 // Zrušená část trasy (zastávky skipped z živého feedu): souvislé úseky { from, to, ends }.
@@ -787,11 +904,13 @@ export function detourKey(line, notices = []) {
   return h.toString(36);
 }
 
+// „Jen sleduji, nejedu“ (pin.watch): karta ukazuje, kde vůz je a kdy dojede, bez výzev k výstupu
+export const watchState = (ts) => (['prepare', 'exit-next'].includes(ts?.state) ? { ...ts, state: 'riding', exitNow: false } : ts);
+
 export function trackState(pin, tl, now = Date.now()) {
-  // 3 h po plánovaném odjezdu je konec jen tam, kde nevíme, kdy spoj končí; dálkový vlak (Praha–Žilina přes 5 h) jede dál,
-  // dokud neskončí podle svého jízdního řádu (jinak aplikace ukončila první etapu cesty uprostřed jízdy, 21. 12.)
-  const endT = tl?.stops?.length ? Math.max(...tl.stops.slice(-2).map((s) => Math.max(s.sched ?? 0, s.pred ?? 0))) : 0;
-  if (now > Math.max(pin.scheduledMs + 3 * 3_600_000, endT + 30 * 60_000)) return { state: 'done' };
+  // konec se počítá od dojezdu a ne, dokud se vůz hlásí (ride.js rideOver; stejně počítá server)
+  const endT = tl?.stops?.length ? Math.max(...tl.stops.slice(-2).map((s) => Math.max(s.sched ?? 0, s.pred ?? 0))) : pin.endAt ?? pin.arrMs ?? null;
+  if (rideOver({ scheduled: pin.scheduledMs, arrive: endT, seen: tl?.st?.source === 'gps' && !tl.st.stale ? now : null }, now)) return { state: 'done' };
   if (!tl) return { state: 'unknown' };
   const st = tl.st;
   if (tl.ended || st.phase === 'done') return { state: 'done' };
@@ -805,7 +924,7 @@ export function trackState(pin, tl, now = Date.now()) {
   const next = st.next >= 0 ? tl.stops[st.next] : null;
   const base = { next, cur, at: st.at, exit, live: tl.live, approx: st.source === 'schedule', phone: st.source === 'phone', delay: tl.delay, stale: st.stale, phase: st.phase,
     left: exitIdx >= 0 && st.next >= 0 ? tl.stops.slice(st.next, exitIdx + 1).filter((s) => !s.skipped).length : null, exitNow: false, canceled: tl.canceled };
-  if (st.phase === 'before' || st.phase === 'arriving' || st.phase === 'boarding') return { ...base, state: 'approach', board: tl.stops[st.mine], boarding: st.phase === 'boarding' };
+  if (st.phase === 'before' || st.phase === 'arriving' || st.phase === 'boarding') return { ...base, state: 'approach', board: tl.stops[st.mine], boarding: st.phase === 'boarding', guess: Boolean(st.guess) };
   if (st.phase === 'exit') return { ...base, state: 'exit-next', exitNow: true, next: exit, left: 0 };
   if (st.phase === 'next') return { ...base, state: 'exit-next' };
   if (st.phase === 'prepare') return { ...base, state: 'prepare' };

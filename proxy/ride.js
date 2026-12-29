@@ -64,6 +64,32 @@ const PHONE_FRESH_MS = 45_000; // stojící telefon nové měření nemusí posl
 const PHONE_ONBOARD_MS = 150_000;
 const VEHICLE_FRESH_MS = 30_000; // GPS vozu mladší než tohle má přednost před telefonem
 const PHONE_SPEED = 3.5; // m/s (13 km/h): rychleji se pěšky nechodí – telefon jede ve voze
+// Telefon jede ve voze, jen když tam vůz vůbec mohl být (27. 12., rj 272 a 274: vlaky u Bratislavy, sledující s telefonem na stole v Praze dostal
+// „příští zastávka vystupuješ“; pás kolem spojnice Kolín–Praha je široký 14 km a zúžit ho nejde, koleje od ní vedou až 18 km):
+//  - ne dřív než PHONE_AHEAD_MS před řádem;
+//  - ne dál před hlášenou (třeba starou) polohou vozu, než kam od té doby mohl dojet, s rezervou PHONE_REACH_MS (zdroj polohu někdy drží na místě);
+//  - telefon, který se nehýbe, jízdu spustí, jen když je u hlášené polohy vozu (vlak stojí na trati a aplikaci otevřu až v něm).
+const PHONE_AHEAD_MS = 10 * 60_000;
+// Konec sledování se počítá od DOJEZDU, ne od odjezdu, a jízda neskončí, dokud vůz posílá polohu (uživatel 27. 12.: vlak se může na hodiny
+// zaseknout a pak jet dál). Jediné místo pro aplikaci (core.js trackState) i server (push.js); dřív měl každý svůj limit a oprava z 21. 12. byla jen v aplikaci.
+// arrive = poslední známý příjezd do konce trasy i se zpožděním, seen = kdy se vůz naposledy hlásil
+const OVER_MS = 3 * 3_600_000; // tak dlouho po dojezdu (nebo po poslední poloze vozu)
+const OVER_MAX_MS = 24 * 3_600_000; // pojistka po dojezdu proti zdroji, který vůz hlásí donekonečna
+const OVER_UNKNOWN_MS = 48 * 3_600_000; // dojezd se nikdy nepodařilo zjistit; jen aby záznam nezůstal navždy
+export function rideOver({ scheduled, arrive = null, seen = null }, now) {
+  if (!arrive) return now > scheduled + OVER_UNKNOWN_MS;
+  if (now > arrive + OVER_MAX_MS) return true;
+  return now > Math.max(arrive, seen ?? 0) + OVER_MS;
+}
+// Hodně zpožděný vůz, o kterém data na chvíli zmizí, jede dál se zpožděním, které měl, ne podle řádu (ten by ho hned prohlásil za dojetý)
+const HOLD_LATE_MS = 10 * 60_000;
+const HOLD_MS = 12 * 3_600_000;
+// ŽSR posílá po stanicích i u vlaku, který hodiny stojí, samé nuly (nula = „nevím“). Nula proto zapamatované zpoždění nemaže, jen nová poloha nebo
+// nenulový čas (27. 12., rj 274: telefon bez spojení zahodil starou polohu, vzal nuly a hlásil „vystup teď“ v Praze, vlak byl u Bratislavy).
+const zeroUnknown = (stops) => stops.some((s) => String(s.id ?? '').startsWith('sk:zsr:'));
+const PHONE_REACH_MS = 15 * 60_000;
+const PHONE_BESIDE_M = 1500;
+const PHONE_GAP_MS = 10 * 60_000; // tak staré měření ještě poslouží k poznání jízdy z rychlosti
 const PHONE_MISSES = 2; // tolikrát po sobě mimo trasu = už ve voze není (vystoupil, jiná linka)
 const PHONE_NOW_MS = 15_000; // tak čerstvé a přesné měření telefonu ve voze má přednost i před čerstvou GPS vozu
 const PHONE_NOW_ACC_M = 30;
@@ -78,6 +104,9 @@ const stopRadius = (type) => (type === 'train' ? AT_STOP_TRAIN_M : AT_STOP_M);
 const EXIT_TRAIN_FAR_M = 800;
 // Vlak sám hlásí, že stojí ve stanici: platí i proti telefonu, který je ještě tolik před ní (dlouhý vlak, zadní vagon)
 const TRAIN_AT_STATION_M = 600;
+// Vlak hlášený kousek za středem mé stanice v ní nejspíš ještě stojí (souprava je dlouhá, čeká na odjezd): odjel, až když se ohlásí dál
+// nebo jede telefon. Zestárlé hlášení samo stav nemění (jinak by se s každým novým vracel). 29. 12. v Havlíčkově Brodě se karta kvůli tomu přepínala „jedu“ × „čekám“.
+const TRAIN_LEFT_M = 250;
 // Číslo zpoždění s telefonem ve voze: platí hlášení dopravce, telefon jen posouvá „příští“ a „vystup“. Vlastní odhad
 // z polohy se ukáže (s „≈“) bez hlášení; u hlášeného spoje jen pro příští zastávku (ne u vlaku), když se od dopravce
 // liší o APPROX_ON_MS (kolona mezi dvěma hlášeními). Dál na trase platí dopravce: na záznamech je poloha telefonu
@@ -115,7 +144,7 @@ function frame(trip, stopId, scheduled, name = null) {
   const dwell = stops.map((s, i) => (s.skipped ? 0 : Math.max(dwellOf(trip.type), dep[i] - arr[i]))); // ve zrušené zastávce nestojí
   // jízda z k do k+1 bez stání: řád počítá stání do času úseku (příjezd = odjezd), takže se odečte; aspoň 25 s
   const run = stops.map((s, i) => (i < stops.length - 1 ? Math.max(25_000, arr[i + 1] - dep[i] - (dwell[i + 1] - (dep[i + 1] - arr[i + 1])) / 2) : 0));
-  return { stops, mine, base, arr, dep, dwell, run, noEarly: NO_EARLY_ID.test(stops[0]?.id ?? '') };
+  return { stops, mine, base, arr, dep, dwell, run, noEarly: trip.type === 'train' || NO_EARLY_ID.test(stops[0]?.id ?? '') }; // vlak neodjede dřív nikde
 }
 
 // Poloha podle časů (příjezd / odjezd + zpoždění d(i) v ms): −1 = ještě nevyjel z výchozí
@@ -244,7 +273,10 @@ function pace(f, memo, obs) {
 
 // Tempo (slow) platí jen do příštího příjezdu: popisuje, jak vůz jede teď (kolona, semafory). Dál se jede podle řádu –
 // test 4. 12.: tramvaj v koloně před Karlínským nám. (tempo 2) a výstup na Bulovce dopočtený na 17:18, dojela v 17:06.
-function advance(f, obs, to, pace = 1) {
+// slowMs = na kolik jízdy podle řádu tempo platí. Vlak má mezi stanicemi i hodinu a tempo z pár minut před stanicí se na ni přenést nedá (27. 12.: dva
+// sledující téhož rj 274 viděli +62 a +77, podle toho, kdy začali); 5 min drží rozdíl pod 2 min, kratší úseky se nemění.
+const PACE_TRAIN_MS = 5 * 60_000;
+function advance(f, obs, to, pace = 1, slowMs = Infinity) {
   const n = f.stops.length;
   const eta = new Array(n).fill(null);
   if (obs.p < 0) return { pos: -1, eta };
@@ -271,7 +303,8 @@ function advance(f, obs, to, pace = 1) {
       standing = false;
       frac = 0;
     } else {
-      const arrive = t + (1 - frac) * f.run[k] * slow;
+      const left = (1 - frac) * f.run[k];
+      const arrive = t + left + (slow - 1) * Math.min(left, slowMs);
       if (pos === null && to < arrive) pos = Math.min(k + 0.97, k + frac + ((to - t) / Math.max(1, arrive - t)) * (1 - frac));
       k += 1;
       eta[k] = arrive;
@@ -324,13 +357,14 @@ export function phoneOnRoute(stops, fix, from = 0, to = stops.length - 1, radius
 
 // Pozorování z polohy telefonu, nebo null. Telefon se bere jen, když v tom voze opravdu jede:
 //  - měření je čerstvé (PHONE_FRESH_MS) a přesné (PHONE_ACC_M), leží na trase spoje;
-//  - nástup: telefon je za mou zastávkou a pohybuje se rychleji než chůze, nebo už projel další zastávku – čekání
-//    v zastávce ani chůze podél trati nástup nespustí;
+//  - nástup: telefon je za mou zastávkou a pohybuje se po trase rychleji než chůze, nebo (jen vlak) je u hlášené polohy vozu – čekání
+//    v zastávce, chůze podél trati ani telefon ležící doma u trati nástup nespustí;
+//  - vůz tam vůbec mohl dojet (PHONE_AHEAD_MS, PHONE_REACH_MS);
 //  - čerstvá skutečná poloha vozu (GPS, STIB) ho nesmí vyvracet: vůz ještě k mé zastávce nedojel = telefon jede
 //    předchozím spojem téže linky; i za jízdy víc než 2 zastávky od vozu = jiný vůz;
 //  - PHONE_MISSES měření po sobě mimo trasu, nebo zpět o víc než zastávku = vystoupil.
 // memo.ph = { on, hist: [{ t, lat, lon, p }], miss, last }
-function phoneObservation(f, memo, phone, now, veh, radius) {
+function phoneObservation(f, memo, phone, now, veh, radius, rail) {
   const m = memo.ph ?? (memo.ph = { on: false, hist: [], miss: 0, last: 0 });
   if (!phone || !Number.isFinite(phone.lat) || !Number.isFinite(phone.lon)) return null;
   const at = Number.isFinite(phone.at) ? phone.at : now;
@@ -363,11 +397,16 @@ function phoneObservation(f, memo, phone, now, veh, radius) {
   // a střídala „vůz teprve přijede k výstupní“ s „vystup teď“, tramvaj už byla o 8 zastávek dál)
   const vehAny = sure ? veh.p : null;
   if (vehAny !== null && r.p < vehAny - 1) { m.on = false; m.hist = []; return null; }
+  if (at < schedAt(f, r.p) - PHONE_AHEAD_MS) { m.on = false; m.hist = []; return null; }
   if (!m.on) {
-    const a = m.hist.find((h) => at - h.t >= 5_000 && at - h.t <= 60_000);
-    const fast = a && r.p > a.p && metersBetween(a, phone) / ((at - a.t) / 1000) >= PHONE_SPEED;
+    // i proti měření před uspáním telefonu: průměr přes 13 km/h za pár minut se pěšky ujít nedá
+    const fast = m.hist.some((a) => at - a.t >= 5_000 && at - a.t <= PHONE_GAP_MS && r.p > a.p && metersBetween(a, phone) / ((at - a.t) / 1000) >= PHONE_SPEED);
     // před plánovaným odjezdem z výchozí se z telefonu nic nepočítá (ani zpoždění, ani náskok)
-    if (at >= Math.max(f.dep[f.mine] - PHONE_EARLY_MS, f.dep[0]) && r.p > f.mine && (fast || r.p >= f.mine + 1) && !(vehP !== null && vehP < f.mine - 0.5)) m.on = true;
+    // jen vlak: u tramvaje a busu je 1,5 km několik zastávek a kdo čeká o zastávku dál, dostal „jedu“ dřív, než vůz přijel (28. 12., tramvaj 7)
+    const beside = rail && sure && veh.gps && now - veh.t <= STALE_MS && metersBetween(veh.gps, phone) <= PHONE_BESIDE_M;
+    const p0 = veh && !veh.matched && veh.source !== 'schedule' ? Math.max(0, veh.p) : null;
+    const reachable = p0 === null || schedAt(f, r.p) - schedAt(f, p0) <= (sure ? 1.5 * Math.max(0, at - veh.t) : 0) + PHONE_REACH_MS;
+    if (at >= Math.max(f.dep[f.mine] - PHONE_EARLY_MS, f.dep[0]) && r.p > f.mine && (fast || (beside && r.p >= f.mine + 0.03)) && reachable && !(vehP !== null && vehP < f.mine - 0.5)) m.on = true;
   }
   if (m.on && vehP !== null && Math.abs(vehP - r.p) > 2) { m.on = false; m.hist = []; }
   if (!m.on) return null;
@@ -409,6 +448,16 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   const n = f.stops.length;
   const exitWant = ride.exit ? f.stops.findIndex((s, i) => i > f.mine && (s.seq === ride.exit.seq || s.id === ride.exit.id || (ride.exit.name && s.name === ride.exit.name))) : -1;
   const veh = observe(trip, f, now);
+  const zeros = zeroUnknown(f.stops);
+  if (zeros && veh.source === 'times' && memo.late && now - memo.late.t <= HOLD_MS && veh.d(Math.min(n - 1, Math.max(0, Math.ceil(veh.p))), true) === 0) veh.source = 'schedule';
+  if (veh.source !== 'schedule') {
+    const late = veh.p < 0 || veh.matched ? 0 : veh.source === 'gps' ? veh.t - schedAt(f, veh.p) : veh.d(Math.min(n - 1, Math.ceil(veh.p)), true);
+    if (late >= HOLD_LATE_MS) memo.late = { t: veh.t, ms: Math.round(late) }; else delete memo.late;
+  } else if (memo.late && now - memo.late.t <= HOLD_MS) {
+    const { ms } = memo.late;
+    veh.d = () => ms;
+    veh.p = timeProgress(f, now, veh.d);
+  }
   // náhradní výstup za zrušený se vybere jednou (dokud se zrušené zastávky nezmění), ne s každým pohybem vozu
   const cutKey = `${exitWant}|${f.stops.map((s, i) => (s.skipped ? i : '')).filter((x) => x !== '').join(',')}`;
   if (memo.cutKey !== cutKey) { memo.cutKey = cutKey; memo.cutP = memo.p ?? (veh.d ? -1 : veh.p); }
@@ -421,8 +470,12 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
     for (const k of ['phase', 'exitLate', 'exitAt', 'drAt', 'phoneExitAt', 'gotOff']) delete memo[k];
   }
   memo.exitKey = exitKey;
+  // konec jen odhadnutý z času a vůz se pak ohlásí ještě daleko před výstupní: jízda pokračuje
+  if (memo.gotOff === 'guess' && veh.source === 'gps' && !veh.matched && veh.t > memo.doneT && veh.p < exitIdx - 1) {
+    for (const k of ['phase', 'exitLate', 'exitAt', 'drAt', 'phoneExitAt', 'gotOff', 'doneT', 'p']) delete memo[k];
+  }
   const radius = stopRadius(trip.type);
-  const ph = phoneObservation(f, memo, phone, now, veh, radius);
+  const ph = phoneObservation(f, memo, phone, now, veh, radius, trip.type === 'train');
   if (veh.source === 'gps' && veh.gps) {
     if (!memo.vr || veh.t > memo.vr.t) {
       const prev = memo.vr;
@@ -451,7 +504,7 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   const since = Number.isInteger(obs.p) && memo.arrived?.i === obs.p ? memo.arrived.t : null;
   // stojící vůz se dopočítává až od STILL_HOLD_MS po hlášení (do té doby stojí, kde byl hlášen)
   const obsA = obs.still ? { ...obs, t: Math.min(Math.max(obs.t, now), obs.t + STILL_HOLD_MS) } : obs;
-  let { pos, eta } = stale || obs.d ? { pos: obs.p, eta: new Array(n).fill(null) } : advance(f, since != null ? { ...obsA, since } : obsA, now, obs.source === 'gps' || obs.source === 'phone' ? pace(f, memo, obs) : 1);
+  let { pos, eta } = stale || obs.d ? { pos: obs.p, eta: new Array(n).fill(null) } : advance(f, since != null ? { ...obsA, since } : obsA, now, obs.source === 'gps' || obs.source === 'phone' ? pace(f, memo, obs) : 1, trip.type === 'train' ? PACE_TRAIN_MS : Infinity);
   // Z výstupní zastávky vůz „odjede“ jen podle skutečné zprávy, ne podle dopočtu: dopočet předbíhá (kolona, semafor)
   // a sledování by skončilo dřív, než vůz do výstupní dojede (test 4. 12. bez telefonu: konec 5 s před příjezdem).
   // Bez zprávy skončí fáze „vystup teď“ po 3 min.
@@ -466,13 +519,18 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
     const phoneFix = obs.source === 'phone' && fresher && (memo.src !== 'phone' || Number.isInteger(pos));
     // nové hlášení, že vůz stojí: platí, kde stojí, i když je to kousek za dopočtem
     const stillFix = obs.still && fresher;
-    if (!(here >= 0 || firstReal || phoneFix || stillFix || (fresher && memo.p - pos > BACK_TOLERANCE))) pos = memo.p;
+    // odjezd z mé stanice byl jen odhad z času a novější zpoždění říká, že vlak ještě neodjel: zpátky na „čekám“
+    const notLeft = trip.type === 'train' && Boolean(obs.d) && !memo.ph?.on && (memo.src === 'times' || memo.src === 'schedule') && memo.p > f.mine && memo.p < f.mine + 1 && pos >= f.mine;
+    if (!(here >= 0 || firstReal || phoneFix || stillFix || notLeft || (fresher && memo.p - pos > BACK_TOLERANCE))) pos = memo.p;
   }
   const phoneAt = Number.isFinite(phone?.at) ? phone.at : now;
   const waiting = !memo.ph?.on && !memo.gotOff && (obs.source !== 'gps' || obs.matched) && pos > f.mine && pos < f.mine + MISSED_STOPS
     && phone && now - phoneAt <= PHONE_FRESH_MS && (phone.acc ?? 0) <= PHONE_ACC_M
     && (metersBetween(phone, f.stops[f.mine]) ?? Infinity) <= radius + Math.min(phone.acc ?? 30, 30);
   if (waiting) pos = f.mine;
+  const standsHere = trip.type === 'train' && obs.source === 'gps' && !obs.matched && !memo.ph?.on && !memo.gotOff && (!stale || memo.phase === 'boarding') && pos > f.mine && pos < f.mine + 1
+    && obs.p < f.mine + 1 && metersBetween(obs.gps, f.stops[f.mine]) <= TRAIN_LEFT_M;
+  if (standsHere) pos = f.mine;
   if (!stale) {
     memo.p = pos;
     memo.src = obs.source;
@@ -488,6 +546,10 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   // zastávka, ve které vůz stojí: příjezd = kdy v ní poprvé stál (ne řád posunutý o zpoždění dalších zastávek –
   // test 4. 12.: „Příští: Urxova 17:16“, tramvaj v ní stála v 16:56)
   if (at && cur >= 0 && memo.arrived?.i !== cur) memo.arrived = { i: cur, t: now };
+  // Moje zastávka má dva časy: příjezd vozu (arrive) a odjezd (eta). Vlak v ní stojí i 10 min; dřív se jako odjezd ukázal příjezd
+  // a vyšel odjezd před řádem (29. 12., R9 Praha hl. n.: „08:54 (09:02−8)“ v aplikaci i v upozornění).
+  const train = trip.type === 'train';
+  let arrive = null;
   const stops = f.stops.map((s, i) => {
     const sched = i <= f.mine ? f.dep[i] : f.arr[i];
     let e = null;
@@ -497,12 +559,19 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
       else if (obs.d) e = (i <= f.mine ? f.dep[i] : f.arr[i]) + obs.d(i, i > f.mine);
       else e = (i <= f.mine ? f.dep[i] : f.arr[i]) + shift;
     }
+    if (i === f.mine && e !== null) {
+      arrive = obs.d && !at ? f.arr[i] + obs.d(i, true) : e;
+      if (f.noEarly) e = Math.max(e, f.dep[i]);
+      if (train && Number.isFinite(s.delay)) e = Math.max(e, f.dep[i] + s.delay * 1000);
+      else if (train && obs.d && at) e = Math.max(e, f.dep[i] + obs.d(i)); // zpoždění hlášené jen u celého vlaku
+      if (train && at && i === cur) e = Math.max(e, now); // ještě stojí: dřív než teď neodjede
+    }
     return { id: s.id, name: s.name, seq: s.seq, platform: s.platform ?? null, platformLive: Boolean(s.platformLive), ...(s.platformOk ? { platformOk: true } : {}), sched, eta: e, passed: i < cur || (i === cur && !at), skipped: Boolean(s.skipped) };
   });
   // o fázích rozhoduje vlastní odhad (own); eta, kterou stops nese ven, může být nakonec hlášení dopravce
-  const etaS = (i) => ((stops[i]?.own ?? stops[i]?.eta) != null ? ((stops[i].own ?? stops[i].eta) - now) / 1000 : null);
+  const etaS = (i) => (i === f.mine && arrive !== null ? (arrive - now) / 1000 : (stops[i]?.own ?? stops[i]?.eta) != null ? ((stops[i].own ?? stops[i].eta) - now) / 1000 : null);
   const nx = next >= 0 ? stops[next] : null;
-  let delay = nx?.eta != null ? Math.round((nx.eta - f.arr[next]) / 1000) : Math.round(shift / 1000);
+  let delay = nx?.eta != null ? Math.round((nx.eta - nx.sched) / 1000) : Math.round(shift / 1000);
 
   // „Vystup teď“ předem (podle odhadu příjezdu) jen, když vůz předchozí zastávku opravdu opustil: telefon ve voze, nebo
   // hlášení vozu už za ní. Dopočet odjezdu z předchozí zastávky neplatí – stání kolísá (PID 15–120 s) a „vystup teď“
@@ -549,11 +618,16 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   if (phase === 'exit' && now - memo.exitAt > 3 * 60_000 && !stillComing) phase = 'done';
   if (!(phase === 'exit' && memo.exitLate)) memo.phase = phase;
   // konec po výstupu platí natrvalo: pozdější měření (telefon u trati, staré hlášení) ho už nevrátí
-  if (phase === 'done' && exitIdx >= 0) memo.gotOff = true;
+  // (jen když ho viděl vůz nebo telefon ve výstupní; konec podle času je odhad)
+  if (phase === 'done' && exitIdx >= 0 && !memo.gotOff) {
+    memo.gotOff = obs.source === 'phone' || (real && obs.p >= exitIdx - 0.05) ? true : 'guess';
+    memo.doneT = now;
+  }
 
   // číslo zpoždění ven: viz APPROX_ON_MS
   if (obs.source === 'phone' && next >= 0) {
-    const reported = reportedDelays(trip, f, now);
+    const told = reportedDelays(trip, f, now);
+    const reported = zeros && memo.late ? (i) => told(i) || null : told; // nula ŽSR u hodně zpožděného vlaku = nehlásí nic
     const own = ownArrival(f, obs, next, now);
     const theirs = reported(next);
     if (theirs === null) { memo.approx = true; memo.gapAt = null; } // bez hlášení není s čím se přít
@@ -586,6 +660,27 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
     if (stops[next].eta !== null) delay = Math.round((stops[next].eta - f.arr[next]) / 1000);
   }
 
+  // Vlak s hlášenou polohou: čísla jsou od dopravce stejně jako s telefonem ve voze, takže server i oba telefony ukazují totéž. Odhad z polohy
+  // (trať není spojnice stanic) se 29. 12. u R9 lišil o 1–4 min a skákal; dál rozhoduje jen o fázích (own). ŽSR nuly a staré předpovědi: beze změny.
+  if (train && obs.source === 'gps' && !zeros && next >= 0) {
+    const told = reportedDelays(trip, f, now);
+    if (told(next) !== null && !(told(next) === 0 && memo.late)) { // „včas“ v příští stanici u vlaku 10+ min pozadu není hlášení
+      let prev = -Infinity;
+      for (let i = Math.max(next, f.mine + 1); i < n; i++) {
+        const s = stops[i];
+        if (s.eta === null) continue;
+        s.own = s.eta;
+        s.carrier = f.arr[i] + told(i);
+        s.eta = prev = Math.max(s.carrier, prev);
+      }
+      if (next > f.mine && stops[next].eta !== null) delay = Math.round((stops[next].eta - f.arr[next]) / 1000);
+    }
+  }
+  // Náskok vlaku platí nejvýš do příští stanice (tam počká na čas odjezdu), zpoždění se nese dál
+  if (train) for (let i = Math.max(next, f.mine) + 1; i < n; i++) if (stops[i].eta !== null) stops[i].eta = Math.max(stops[i].eta, f.arr[i]);
+  // Vlak v mé stanici jen podle času (nikdo ho tam nehlásí): karta nesmí tvrdit, že tam stojí
+  const guess = train && phase === 'boarding' && !f.stops[f.mine].here && !(real && obs.p >= f.mine - 0.05);
+
   // poloha pro mapu: čerstvá GPS, jinak mezi zastávkami podle dopočtu (approx = odhad)
   let vehicle = null;
   if (pos >= 0 && phase !== 'done' && phase !== 'canceled') {
@@ -597,5 +692,5 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
       if (Number.isFinite(a?.lat) && Number.isFinite(b?.lat)) vehicle = { lat: a.lat + (b.lat - a.lat) * fr, lon: a.lon + (b.lon - a.lon) * fr, approx: obs.source !== 'gps' };
     }
   }
-  return { phase, pos, at, cur, next, mine: f.mine, exit: exitIdx, exitWant, lost, canceled: Boolean(trip.canceled), stops, source: obs.source, onboard: Boolean(memo.ph?.on), live: obs.source !== 'schedule', age, stale, delay, vehicle, etaS };
+  return { phase, ...(guess ? { guess } : {}), arrive, pos, at, cur, next, mine: f.mine, exit: exitIdx, exitWant, lost, canceled: Boolean(trip.canceled), stops, source: obs.source, onboard: Boolean(memo.ph?.on), live: obs.source !== 'schedule', age, stale, delay, vehicle, etaS };
 }

@@ -30,6 +30,7 @@
       },
       {
         "id": "pid-vp",
+        "seqAfterStart": true,
         "url": "https://api.golemio.cz/v2/vehiclepositions/gtfsrt/vehicle_positions.pb",
         "headers": {
           "X-Access-Token": "${GOLEMIO_API_KEY}"
@@ -217,7 +218,7 @@
       { "id": "cz-jmk-vp", "url": "https://kordis-jmk.cz/gtfs/gtfsReal.dat", "prefix": "jmk:", "positionDelay": true, "every": 30, "scope": "rest" },
       { "id": "cz-jdf-tu", "url": "https://motis.obehy.cz/get-feeds/cz-jdf-gtfs-rt.pb", "every": 60, "scope": "rest" },
       { "id": "cz-duk", "format": "duk", "url": "https://tabule.portabo.cz/api/v1-tabule/cis/GetTraffic/0", "every": 30, "scope": "rest" },
-      { "id": "cz-czptt-tu", "url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs-rt.pb", "every": 60, "scope": "rest" }
+      { "id": "cz-czptt-tu", "trains": true, "url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs-rt.pb", "every": 60, "scope": "rest" }
     ]
   },
   "sk": {
@@ -259,7 +260,7 @@
       {"id":"sk-vojka","url":"https://github.gtfs.sk/kompa-vojka/gtfs.zip","prefix":"sk:vojka:","node":"nameGeo","geoFill":true,"attribution":"Vojka (gtfs.sk)"}
     ],
     "realtime": [
-      {"id":"sk-zsr-tu","url":"https://jbb.ghsq.de/gtfs/zsr/TripUpdates","prefix":"sk:zsr:","every":60,"scope":"rest"},
+      {"id":"sk-zsr-tu", "trains": true,"url":"https://jbb.ghsq.de/gtfs/zsr/TripUpdates","prefix":"sk:zsr:","zeroUnknown":true,"every":60,"scope":"rest"},
       {"id":"sk-zsr-vp","url":"https://jbb.ghsq.de/gtfs/zsr/VehiclePositions","prefix":"sk:zsr:","every":60,"scope":"rest"},
       {"id":"sk-ba-live","format":"idsbk","url":"https://mapa.idsbk.sk/navigation/vehicles/nearby","every":120,"scope":"rest"},
       {"id":"sk-zsr-al","kind":"alert","url":"https://jbb.ghsq.de/gtfs/zsr/Alerts","prefix":"sk:zsr:","every":300,"scope":"rest"}

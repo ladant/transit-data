@@ -19,10 +19,14 @@ export function parseQuery(params, legsToo = false) {
   const int = (k, min, max, def) => (p(k) === null ? def : Math.min(max, Math.max(min, Math.floor(Number(p(k))) || 0)));
   const q = { from: p('from'), to: p('to'), date: p('date'), time: time[1] * 3600 + time[2] * 60, arrive: p('arrive') === '1',
     transfers: int('transfers', 0, 7, 7), extra: int('extra', -5, 15, 0) * 60, lucky: int('lucky', 0, 99, 2), long: p('long') === '1', node: p('walk') === 'node', ...(p('wc') === '1' ? { wc: true } : {}), exact: p('exact') === '1', quick: p('quick') === '1', after: Number(p('after')) || null, before: Number(p('before')) || null };
-  // od polohy: okolní stanice a minuty chůze k nim ("id~s,…"); poloha sama se neposílá
+  // od polohy: okolní stanice a chůze k nim ("id~s,…"); poloha sama se neposílá. U rozlehlého uzlu je chůze ke každému jeho
+  // místu zvlášť ("id@50.0886:14.4314~s"), souřadnice jsou místa ze seznamu zastávek (pořadí míst by se mezi verzemi dat mohlo lišit).
   if (p('near')) {
-    if (!/^\d{1,12}~\d{1,4}(,\d{1,12}~\d{1,4}){0,11}$/.test(p('near'))) return null;
-    q.near = p('near').split(',').map((s) => { const [id, sec] = s.split('~'); return { id, sec: Number(sec) }; });
+    if (!/^\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}(,\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}){0,59}$/.test(p('near'))) return null;
+    q.near = p('near').split(',').map((s) => {
+      const [where, sec] = s.split('~'), [id, at] = where.split('@');
+      return { id, sec: Number(sec), ...(at ? { at: at.split(':').map(Number) } : {}) };
+    });
   }
   if (p('via')) { if (!ids.test(p('via'))) return null; q.via = p('via'); }
   // druhy dopravy, kterými uživatel jet nechce
@@ -167,12 +171,21 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     if (q.near) {
       const access = new Map();
       origin = new Map();
-      for (const { id, sec } of q.near) {
+      for (const id of new Set(q.near.map((n) => n.id))) {
+        const parts = q.near.filter((n) => n.id === id);
         const stops = [...platforms(b, id)];
         if (stops.some((s) => query.to.includes(s))) continue;
-        for (const s of stops) if (!access.has(s) || access.get(s) > sec) { access.set(s, sec); origin.set(s, id); }
+        // sloupek patří k nejbližšímu místu uzlu (na pár set metrů stačí rovina)
+        const secOf = (s) => {
+          if (parts.length === 1 || !parts[0].at) return parts[0].sec;
+          const { lat, lon } = b.stops[s], far = ({ at }) => (at ? (at[0] - lat) ** 2 + ((at[1] - lon) * 0.64) ** 2 : Infinity);
+          return parts.reduce((x, y) => (far(y) < far(x) ? y : x)).sec;
+        };
+        for (const s of stops) { const sec = secOf(s); if (!access.has(s) || access.get(s) > sec) { access.set(s, sec); origin.set(s, id); } }
       }
-      if (access.size) Object.assign(query, { from: [...access.keys()], access, walkM: undefined });
+      // jen vybraná část jednoho uzlu (ne poloha): délka celé cesty pěšky ze seznamu dvojic platí dál
+      const chosen = q.near.every((n) => n.id === q.from) && q.near.some((n) => n.at && !n.sec);
+      if (access.size) Object.assign(query, { from: [...access.keys()], access, ...(chosen ? {} : { walkM: undefined }) });
       else origin = null;
     }
     const planner = plannerOf(b, q);

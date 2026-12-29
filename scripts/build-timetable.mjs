@@ -31,7 +31,7 @@ import { createHash } from 'node:crypto';
 import { runIndex, trainIndex } from '../proxy/timetable/runs.js';
 import { loadOsmStops, loadGeoNamesTowns, townFuzzy, namesakes, osmIndex, osmLocate, registerIndex, registerLocate, norm } from './osm-stops.mjs';
 import { loadRailNet, railShape } from './rail-shapes.mjs';
-import { appStops, fixPlaces, mergeBase } from './app-stops.mjs';
+import { appStops, fixPlaces, joinStations, mergeBase } from './app-stops.mjs';
 import { packStops } from '../proxy/stops-pack.js';
 import { keepValid } from './gtfs-keep.mjs';
 import { createExtras } from './trip-extras.mjs';
@@ -554,12 +554,15 @@ export async function writeRegion(out, built) {
   if (built.appStops) {
     const pid = await readFile(new URL('../web/public/data/stops-pid.json', import.meta.url), 'utf8').then(JSON.parse).catch(() => null);
     list = appStops({ ...built, tidy: built.exploreOptions?.tidy !== false });
+    let base = null;
     if (built.stopsBase) {
       // bez seznamu PID by se změnila čísla pražských zastávek: raději sestavení ukončit a nechat ve vydání předchozí data
       const res = await fetch(built.stopsBase);
       if (!res.ok) throw new Error(`${built.stopsBase}: HTTP ${res.status}`);
-      list = mergeBase(list, await res.json());
+      base = await res.json();
+      list = mergeBase(list, base);
     }
+    if (/^cz/.test(built.meta.region)) list = joinStations(list, new Set(base?.nodes.map((n) => n.id)));
     list = fixPlaces(list, pid);
     await writeFile(join(dir, 'app-stops.json'), JSON.stringify(list));
     await writeFile(join(dir, 'app-stops.v3.json'), JSON.stringify(packStops(list))); // zabalený pro novou aplikaci

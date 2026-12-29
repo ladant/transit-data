@@ -5,7 +5,7 @@
 // u detailu spoje v tabulích (proxy/crossborder.js).
 import { schedule, tripPattern, dayStart } from './live.js';
 import { throughOf } from './net.js';
-import { BORDERS } from '../countries.js';
+import { BORDERS, SK_LATE_S } from '../countries.js';
 
 const NEAR_M = 1500, TIME_S = 600;
 export const trainNo = (name) => String(name ?? '').match(/(\d+)\s*$/)?.[1]?.replace(/^0+/, '') ?? null;
@@ -82,7 +82,15 @@ export function bridgeChanges(net, changes, reports, { now = null, base = null, 
     reports = new Map(reports);
     for (const { a, b, pairs } of twins) {
       const last = Math.max(...pairs.map(([, j]) => j)), sb = schedule(net, b), abroad = last + 1; // první zastávka jen ve slovenském záznamu za hranicí
-      if (abroad >= sb.dep.length) continue; // opačný směr: slovenské zastávky už má za sebou a zpoždění je skutečné
+      if (abroad >= sb.dep.length) { // opačný směr: slovenské zpoždění je skutečné, ale samé nuly z Česka ne, dokud vlak nepřejel hranici (crossborder.js stripCzZeros)
+        const first = Math.min(...pairs.map(([, j]) => j));
+        for (let di = 0; di < net.days; di++) {
+          const ra = reports.get(`${a}:${di}`), rb = reports.get(`${b}:${di}`);
+          if (!ra || !rb || [...ra.arr, ...ra.dep].some((v) => v)) continue;
+          if ((rb.dep.slice(0, first).findLast((v) => v !== null) ?? 0) >= SK_LATE_S) reports.delete(`${a}:${di}`);
+        }
+        continue;
+      }
       for (let di = 0; di < net.days; di++) {
         const key = `${b}:${di}`, rb = reports.get(key);
         if (!rb || byKey.get(key)?.canceled) continue;

@@ -163,7 +163,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
           const rev = l.rev ?? l.at; // rev = kolikátý obsah feedu; čas se posouvá i u nezměněného
           if (hit?.rev !== rev) try {
             const ids = new Set();
-            hit = { rev, ids, out: changesFromFeed(b.net, l.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known: ids, prefix: feed.prefix ?? '' }) };
+            hit = { rev, ids, out: changesFromFeed(b.net, l.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known: ids, prefix: feed.prefix ?? '', zeroUnknown: Boolean(feed.zeroUnknown), now: now() }) };
             b.fed.set(feed.id, hit);
             fresh = true;
           } catch (e) { log(`hledání: živá data ${feed.id}: ${e.message}`); } // zůstane, co z něj bylo minule
@@ -179,7 +179,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
           const res = await doFetch(url, { headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k, String(v).replace(/\$\{(\w+)\}/g, (_, n) => env[n] ?? '')])), signal: AbortSignal.timeout(8000) });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = decodeFeed(new Uint8Array(await res.arrayBuffer()), { stopIds: true });
-          const out = changesFromFeed(b.net, data.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known, prefix: feed.prefix ?? '' });
+          const out = changesFromFeed(b.net, data.tripUpdates, { index: b.index, base: b.base, today: 1, tz, known, prefix: feed.prefix ?? '', zeroUnknown: Boolean(feed.zeroUnknown), now: now() });
           changes.push(...out.changes);
           for (const [k, v] of out.reports) reports.set(k, v);
           ok = fresh = true;
