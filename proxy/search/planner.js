@@ -759,5 +759,12 @@ export function makePlanner(net, { maxRounds = 8, lasting = false } = {}) {
     return { depart: done[0].dep, arrive: done.at(-1).arr, transfers: changesIn(done), legs: done };
   }
 
-  return { search, first, connections, via, restore, alternatives, swap, setLive, setFast, node, accessible, get net() { return live; } };
+  // Kdy jízda, kterou telefon ukazuje, jede teď (r = { tripIndex, from, to, dep }); 'gone' = po hledání ji zrušili, null = neznámá
+  function rideNow(day, r) {
+    const near = directRides(r, day, null).filter((o) => o.tripIndex === r.tripIndex && Math.abs(o.dep - r.dep) < DAY / 2)
+      .sort((a, b) => Math.abs(a.dep - r.dep) - Math.abs(b.dep - r.dep))[0];
+    return near ?? (throughOf(net).whole.has(r.tripIndex) ? null : 'gone');
+  }
+
+  return { search, first, connections, via, restore, rideNow, alternatives, swap, setLive, setFast, node, accessible, get net() { return live; } };
 }

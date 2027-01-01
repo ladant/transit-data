@@ -131,6 +131,7 @@ export function createSearchHost({ nets, platformAt = null, env = {}, log = () =
   return {
     search, pre,
     alternatives: (q, { signal } = {}) => ask('alternatives', [q], signal),
+    times: (q, { signal } = {}) => ask('times', [q], signal),
     until: (q) => ask('until', [q]),
     hint: (from, to) => ask('hint', [from, to]),
     pack: (...args) => ask('pack', args),

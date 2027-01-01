@@ -42,6 +42,13 @@ export function parseQuery(params, legsToo = false) {
   return { ...q, legs, i: int('i', 0, 11, 0) };
 }
 
+// parametry GET /v1/search/live -> { from, legs }; from jen určí síť (Belgie, Česko)
+export function parseTimes(params) {
+  const from = params.get('from') ?? '', legs = params.getAll('leg');
+  if (!/^\d{1,12}(,\d{1,12}){0,39}$/.test(from) || !legs.length || legs.length > 24 || !legs.every((s) => /^r~[^~]{1,200}~[^~]{1,80}~[^~]{1,80}~\d{12,14}$/.test(s))) return null;
+  return { from, legs };
+}
+
 // Číslo u českých vlaků (CZPTT) je kolej ze státního řádu, stanice ho cestujícím často vůbec neukazují – nepoužívá se.
 // Kde vlak staví i podle PID, platí PID: jeho nástupiště z řádu, živé doplní server (service.js).
 const PID_TRAIN = /^U\d+Z3\d\d$/;
@@ -226,5 +233,20 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     return { options };
   }
 
-  return { search: note(search), alternatives: note(alternatives), until };
+  // Živá zpoždění jízd, které telefon zrovna ukazuje (otevřené výsledky): žádné hledání, jen časy. Pořadí jako v dotazu;
+  // null = jízdu neznám (nové řády), { gone: 1 } = zrušená nebo v zastávce nestaví.
+  async function times(q, how = {}) {
+    const b = await ready({ order: 1, fresh: true, ...how }), midnight = dayStart(b.base, 1, tz);
+    return { liveAt: liveAt() || null, legs: q.legs.map((s) => {
+      const [, trip, from, to, at] = s.split('~');
+      const r = { tripIndex: b.index.get(shortTrip(trip)) ?? b.index.get(trip), from: b.byId.get(from), to: b.byId.get(to), dep: Math.round(+at / 1000 - midnight) };
+      if (r.tripIndex === undefined || r.from === undefined || r.to === undefined) return null;
+      const l = b.planner.rideNow(1, r);
+      if (!l || l === 'gone') return l && { gone: 1 };
+      const dep = (midnight + l.dep) * 1000;
+      return { dep, arr: (midnight + l.arr) * 1000, depDelay: l.depDelay, arrDelay: l.arrDelay, live: b.known.has(l.tripIndex) && Math.abs(dep - now()) < 12 * 3_600_000 };
+    }) };
+  }
+
+  return { search: note(search), alternatives: note(alternatives), times, until };
 }

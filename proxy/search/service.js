@@ -146,7 +146,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return built;
   }
 
-  async function refreshLive(b) {
+  async function refreshLive(b, fresh = false) { // fresh = obnovování otevřených výsledků: stará zpoždění už telefon má
     if (now() - liveAt < LIVE_MS) return;
     liveJob ??= (async () => {
       const changes = [], known = new Set(), reports = new Map(), t0 = Date.now();
@@ -191,7 +191,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     })().catch((e) => log(`hledání: přepočet zpoždění: ${e.stack ?? e.message}`)).finally(() => { liveJob = null; }); // na pozadí na něj nikdo nečeká: nezachycená chyba by shodila celé vlákno
     // Po delší pauze se na nová zpoždění čeká (první načtení až 3,5 s), pokud už nějaká jsou, jen do 1 s: pomalý dopravce
     // nemá zdržet odpověď o vteřiny, zpoždění se dotáhnou na pozadí a platí od dalšího dotazu.
-    if (now() - liveAt >= STALE_MS) await Promise.race([liveJob, new Promise((done) => setTimeout(done, liveAt ? 1000 : 3500).unref?.())]);
+    if (fresh || now() - liveAt >= STALE_MS) await Promise.race([liveJob, new Promise((done) => setTimeout(done, liveAt ? 1000 : 3500).unref?.())]);
   }
 
   // Nová zpoždění se do sítě promítnou, až když někdo hledá (desetiny sekundy výpočtu). Telefony se stahovaným řádem se ptají jen na /v1/delays
@@ -220,7 +220,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
 
   const query = createQuery({
     // první rychlý seznam po startu nečeká na zpoždění (na serveru až 6 s): hned po něm si telefon řekne o úplnou odpověď a ta už je má
-    ready: async (how) => { const b = load(); if (liveAt || !how?.quick) await refreshLive(b); if (turn) await turn(how); applyLive(b); return b; },
+    ready: async (how) => { const b = load(); if (liveAt || !how?.quick) await refreshLive(b, how?.fresh); if (turn) await turn(how); applyLive(b); return b; },
     nodes: () => { nodesById(); return nodes; }, walkBetween, tz, now, liveAt: () => liveAt,
   });
   const withPlatforms = (run) => async (q, how) => {
@@ -467,7 +467,7 @@ export function createSearch({ fast = false, zips = [], appStops, prebuilt = nul
     return { name, base, days, tz, built: new Date(now()).toISOString() };
   }
 
-  return { search, alternatives, until: query.until, hint, wake, prepareNet, warm, heat, knows, pack, delays, prepareFiles, packFiles };
+  return { search, alternatives, times: query.times, until: query.until, hint, wake, prepareNet, warm, heat, knows, pack, delays, prepareFiles, packFiles };
 }
 
 // jeden předpočet najednou i přes víc sítí (Belgie, Česko)
@@ -490,7 +490,7 @@ export function combineSearch(list) {
   const net = (region) => list.find((s) => s.region === region);
   const pack = (region, long, encoding, want, extra) => net(region)?.pack(long, encoding, want, extra);
   const hint = (from, to) => { for (const s of list) { const h = s.hint(from, to); if (h !== undefined) return h; } return undefined; };
-  return { search: (q, how) => pick(q).search(q, how), alternatives: (q, how) => pick(q).alternatives(q, how), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, delays: (region) => net(region)?.delays(), 
+  return { search: (q, how) => pick(q).search(q, how), alternatives: (q, how) => pick(q).alternatives(q, how), times: (q, how) => pick(q).times(q, how), until: (q) => pick({ from: q.from ?? q.to }).until(q), hint, pack, delays: (region) => net(region)?.delays(), 
     // nejdřív načíst všechny sítě, pak teprve rozehřívat: kdo mezitím hledá, nečeká na přípravu cizí sítě
     warm: async (free) => { for (const s of list) s.wake?.(); for (const s of list) await s.prepareNet?.(free); for (const s of list) { await s.warm(free); await breath(); } },
     heat: async (free) => { for (const s of list) await s.heat?.(free); } };

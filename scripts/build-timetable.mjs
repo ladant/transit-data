@@ -165,15 +165,18 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   // (1. 1. 2027: R12, S9 a R19 dvakrát ve 27 uzlech). Jen když je v regionu zdroj, který dvojníky vynechává.
   const trainRuns = feeds.some((f) => f.skipDuplicateTrains) ? new Map() : null;
   const SAME_TRAIN_S = 120, SAME_TRAIN_M = 700;
-  const runPoints = (timeline) => timeline.map((s) => [s[3] ?? s[2], stops[s[0]]?.[3], stops[s[0]]?.[4]]).filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  const runPoints = (timeline) => timeline.map((s) => [s[3] ?? s[2], stops[s[0]]?.[3], stops[s[0]]?.[4], s[2] ?? s[3]]).filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]));
   const metersOf = (a, b) => Math.hypot((a[1] - b[1]) * 111320, (a[2] - b[2]) * 111320 * Math.cos((a[1] * Math.PI) / 180));
-  const meet = (a, b) => Math.abs(a[0] - b[0]) <= SAME_TRAIN_S && metersOf(a, b) <= SAME_TRAIN_M;
-  // stejná linka a dvě zastávky po sobě ve stejný čas; bez linky by se u Brna spletly dva vlaky jedoucí těsně za sebou
+  // Stačí stejný odjezd, nebo stejný příjezd: R8 z Vyškova v Brně končí jen podle IDS JMK (20:59), podle CZPTT tam stojí do 22:30 (P68)
+  const meet = (a, b, max = SAME_TRAIN_S) => (Math.abs(a[0] - b[0]) <= max || Math.abs(a[3] - b[3]) <= max) && metersOf(a, b) <= SAME_TRAIN_M;
+  // Stejná linka a dvě zastávky po sobě ve stejný čas. Linku ale každý zdroj může zvát jinak (RJ 1043 z Prahy je v IDS JMK „R50“, Sp5 zase „S5“): pak musí
+  // na půl minuty (tak se zdroje zaokrouhlením liší) sedět všechny zastávky spoje, jinak by se u Brna spletly dva vlaky jedoucí těsně za sebou.
   const sameRuns = (pts, line) => {
     const out = new Set();
+    const whole = (run) => pts.length > 1 && pts.every((x) => run.pts.some((q) => meet(x, q, 30)));
     pts.slice(0, -1).forEach((p, n) => {
       const m = Math.floor(p[0] / 60);
-      for (let k = m - 2; k <= m + 2; k++) for (const [run, i] of trainRuns.get(k) ?? []) if (run.line === line && meet(p, run.pts[i]) && pts.slice(n + 1).some((x) => run.pts.slice(i + 1).some((q) => meet(x, q)))) out.add(run);
+      for (let k = m - 2; k <= m + 2; k++) for (const [run, i] of trainRuns.get(k) ?? []) if (!out.has(run) && meet(p, run.pts[i]) && (run.line === line ? pts.slice(n + 1).some((x) => run.pts.slice(i + 1).some((q) => meet(x, q))) : n === 0 && whole(run))) out.add(run);
     });
     return [...out];
   };
@@ -375,7 +378,8 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
         const at = trainStarts.get(timeline[0][3]);
         if (s0 && Number.isFinite(s0[3])) {
           if (feed.skipDuplicateTrains && at?.some(([la, lo]) => Math.abs(la - s0[3]) < 0.004 && Math.abs(lo - s0[4]) < 0.006)) return;
-          if (at) at.push([s0[3], s0[4]]); else trainStarts.set(timeline[0][3], [[s0[3], s0[4]]]);
+          // jen vlaky prvních zdrojů: zdroj, který dvojníky vynechává, by jinak shodil i vlastní jiný vlak ze stejné stanice a minuty
+          if (!feed.skipDuplicateTrains) { if (at) at.push([s0[3], s0[4]]); else trainStarts.set(timeline[0][3], [[s0[3], s0[4]]]); }
         }
         const pts = trainRuns ? runPoints(timeline) : null;
         if (pts && feed.skipDuplicateTrains) { // zůstanou jen dny, které první zdroj nemá
@@ -385,7 +389,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
           if (rest !== mask) { services.push([`${services[svc][0]}~${id}`, rest]); svc = services.length - 1; }
         } else if (pts) {
           const run = { mask: services[svc][1], pts, line: lineNo(t.route) };
-          pts.forEach((p, i) => { const k = Math.floor(p[0] / 60); (trainRuns.get(k) ?? trainRuns.set(k, []).get(k)).push([run, i]); });
+          pts.forEach((p, i) => { for (const k of new Set([p[0], p[3]].map((x) => Math.floor(x / 60)))) (trainRuns.get(k) ?? trainRuns.set(k, []).get(k)).push([run, i]); }); // i podle příjezdu: RJ stojí v Židenicích 6 min
         }
       }
       if ((feed.ownsTrips || feed.ownsStarts) && timeline.length) { // ownsStarts (JMK): jen aby plný feed spoj nezdvojil

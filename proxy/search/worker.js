@@ -38,7 +38,7 @@ const search = combineSearch(nets.map(({ region, live: own, platforms, ...opt })
 
 // ---------- dotazy ----------
 const running = new Map(); // id dotazu -> AbortController
-const METHODS = new Set(['search', 'alternatives', 'until', 'hint', 'pack', 'delays']);
+const METHODS = new Set(['search', 'alternatives', 'times', 'until', 'hint', 'pack', 'delays']);
 parentPort.on('message', async (m) => {
   if (m.type === 'answer') { asked.get(m.id)?.(m.out); asked.delete(m.id); return; }
   if (m.type === 'cancel') { running.get(m.id)?.abort(); return; }
@@ -54,7 +54,7 @@ parentPort.on('message', async (m) => {
   const ctl = new AbortController();
   running.set(m.id, ctl);
   try {
-    const last = m.type === 'search' || m.type === 'alternatives' ? [{ signal: ctl.signal }] : [];
+    const last = m.type === 'search' || m.type === 'alternatives' || m.type === 'times' ? [{ signal: ctl.signal }] : [];
     parentPort.postMessage({ type: 'out', id: m.id, out: await search[m.type](...m.args, ...last) });
   } catch (e) {
     parentPort.postMessage({ type: 'out', id: m.id, error: e.message, busy: Boolean(e.busy), aborted: Boolean(e.aborted) });
