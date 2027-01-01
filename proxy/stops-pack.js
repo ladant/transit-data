@@ -54,6 +54,9 @@ export function packStops(data) {
   // po sloupcích (stejné údaje vedle sebe se lépe zabalí); c* = na uzel, s* = na sloupek
   const c = { name: [], lat: [], lon: [], k: [], count: [], lines: [], extra: [] };
   const s = { prefix: [], rest: [], type: [], dirs: [], lat: [], lon: [], p: [], own: [] };
+  // Další ID téhož nástupiště (PID: trolejbus U384Z2P a autobus U384Z2) jako [pořadí sloupku, ID…]. Do 1. 1. 2027 se balilo jen první a tabule
+  // se na spoje druhého nikdy nezeptala: v Miškovicích chyběly linky 377 a 321, celkem 608 ID a 3 % odjezdů PID. Starší aplikace pole přeskočí.
+  const more = [];
   let lastLat = 0;
   let lastLon = 0;
   let lastNum = 0;
@@ -75,6 +78,7 @@ export function packStops(data) {
     lastLon = lon;
     for (const post of node.s) {
       const id = post.g[0];
+      if (post.g.length > 1) more.push([s.prefix.length, ...post.g.slice(1)]);
       const cut = id.search(/\d/);
       const tail = cut < 0 ? '' : id.slice(cut);
       // číslo zastávky jako rozdíl od minulého (jen když ho jde beze změny složit zpět)
@@ -91,7 +95,7 @@ export function packStops(data) {
     }
   }
   // bez času sestavení: nezměněný obsah má stejný ETag a telefon ho znovu nestahuje
-  return { v: 3, region: data.region, names: names.list, prefixes: prefixes.list, types: types.list, lineNames: lineNames.list, c, s, lines: data.lines };
+  return { v: 3, region: data.region, names: names.list, prefixes: prefixes.list, types: types.list, lineNames: lineNames.list, c, s: more.length ? { ...s, more } : s, lines: data.lines };
 }
 
 // Formát 2 projde beze změny (starší data na serveru, uložený seznam v telefonu).
@@ -116,6 +120,7 @@ function* unpackSteps(data) {
   let num = 0;
   let at = 0;
   const nodes = [];
+  const more = new Map((s.more ?? []).map(([k, ...ids]) => [k, ids]));
   for (let i = 0; i < c.name.length; i++) {
     if (i % 250 === 249) yield;
     const name = c.name[i];
@@ -125,7 +130,7 @@ function* unpackSteps(data) {
     for (let end = at + c.count[i]; at < end; at++) {
       let tail = s.rest[at];
       if (Array.isArray(tail)) { num += tail[0]; tail = `${num}${tail[1]}`; }
-      const post = { g: [prefixes[s.prefix[at]] + tail], t: types[s.type[at]], d: s.dirs[at].map((d) => names[d]), a: [(lat + s.lat[at]) / E, (lon + s.lon[at]) / E] };
+      const post = { g: [prefixes[s.prefix[at]] + tail, ...(more.get(at) ?? [])], t: types[s.type[at]], d: s.dirs[at].map((d) => names[d]), a: [(lat + s.lat[at]) / E, (lon + s.lon[at]) / E] };
       if (s.p[at]) post.p = s.p[at];
       if (s.own[at] >= 0) post.n = names[s.own[at]];
       posts.push(post);

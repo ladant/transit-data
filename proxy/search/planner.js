@@ -19,6 +19,7 @@ const BOARD_STOPS = 4; // jak daleko zpátky po trase se nástup zkouší
 const ROAD = ['bus', 'tram']; // jízdy po silnici: zdržení v provozu, nejisté přípoje; autobus váží dvojnásob
 const SAFER_EARLIER = 45 * 60; // o kolik dřív než nejrychlejší se jistější varianta ještě hledá
 const DERIVED_IDLE = 20; // po kolika nových zpožděních bez dotazu se zahodí plánovač zvláštní volby
+const DIRECT_EARLIER = 10 * 60, DIRECT_LATER = 10 * 60; // přímý spoj smí oproti cestě s přestupem vyjet nejvýš o tolik dřív a dojet o tolik později
 const FEWER_SLACK = 30 * 60; // o kolik později smí dojet varianta s méně přestupy, aby stála za nabídnutí
 // Za přestup navíc musí spojení ušetřit aspoň tolik (vyrazit později nebo dojet dřív), jinak se nenabídne: k letišti
 // vycházely tři přestupy kvůli 2 minutám (zkouška 14. 12.)
@@ -488,6 +489,10 @@ export function makePlanner(net, { maxRounds = 8, lasting = false } = {}) {
     // už spočítané (pro každý počet jízd zvlášť), žádné další hledání není potřeba.
     const most = Math.max(0, ...main.map((c) => c.transfers));
     if (most >= 1) found.push(...all.filter((c) => c.transfers < most && (!bounded || c.arrive <= q.time) && (!back || !shown.length || c.arrive <= edge) && main.some((m) => cheaper(c, m))));
+    // Přímý spoj se ukáže, i když přestup ušetří pár minut (1. 1. 2027 v noci: 95 na Bulovku 1:28–1:52 chyběla vedle C+201 1:33–1:50, v detailu sousedního
+    // spoje ale byla). Jen ty, které jiný přímý spoj nepřekoná – `all` je v rámci počtu přestupů už vybrané.
+    if (most >= 1) found.push(...all.filter((c) => c.transfers === 0 && (!bounded || c.arrive <= q.time) && (!back || !shown.length || c.arrive <= edge)
+      && main.some((m) => m.transfers > 0 && m.depart - c.depart <= DIRECT_EARLIER && m.depart >= c.depart && c.arrive - m.arrive <= DIRECT_LATER)));
     // Jistější přestup: těsné cesty z `main` dostanou k sobě variantu s větší rezervou (vyrazí dřív, dojede stejně); není „přebita“
     const safer = new WeakSet();
     if (variants) {

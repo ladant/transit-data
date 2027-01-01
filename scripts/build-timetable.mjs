@@ -128,6 +128,10 @@ export function skippedRoutes(files, { skipRoutes, skipLicences, skipLines }) {
   return out;
 }
 
+// Spoj, který druhý zdroj převzal z našeho hlavního (Oběhy vozí linky PID bez licence CIS, třeba X25, 35 nebo P2, jako „pid:trip:…“, často i ve starší
+// verzi). Hlavní zdroj ho má přímo, takže by byl v tabulích i hledání dvakrát (P62). owner = feed.skipLicencesOf, když hlavní zdroj v sestavení je.
+export const copiedTrip = (id, owner) => Boolean(owner) && id.startsWith(`${owner}:trip:`);
+
 // ---------- sestavení regionu z jednoho nebo víc GTFS ----------
 // feeds: [{ prefix: '' | 'sncb:', node: 'asw_node_id' | 'parent_station' | 'name', files: { 'stops.txt': text, … },
 //           ownsTrips?: true (vlaky tohoto zdroje mají přednost), yieldsTrips?: true (jeho zastávky stejného čísla vlaku a dne tam, kde je má zdroj s ownsTrips, bez řádků v tabulích; spoj se stejným začátkem, koncem a dny se vynechá celý),
@@ -157,6 +161,22 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
   // (feed.yieldsTrips) pak v tabulích vynechají jeho zastávky v těch místech a dnech – PID má k nim kolej a polohu, jeho řádek vyhrává
   const ownedTrains = new Map();
   const ownedStarts = new Map(); // totéž pro všechny spoje: odjezd z výchozí (s) -> [{ lat, lon, mask }]; spoj jiného zdroje se stejným začátkem a dny uvnitř se vynechá
+  // Jízdy vlaků dosud sestavených, podle minuty a zastávky: IDS JMK začíná dálkový vlak až na hranici svého území, podle výchozí stanice se nepozná
+  // (1. 1. 2027: R12, S9 a R19 dvakrát ve 27 uzlech). Jen když je v regionu zdroj, který dvojníky vynechává.
+  const trainRuns = feeds.some((f) => f.skipDuplicateTrains) ? new Map() : null;
+  const SAME_TRAIN_S = 120, SAME_TRAIN_M = 700;
+  const runPoints = (timeline) => timeline.map((s) => [s[3] ?? s[2], stops[s[0]]?.[3], stops[s[0]]?.[4]]).filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  const metersOf = (a, b) => Math.hypot((a[1] - b[1]) * 111320, (a[2] - b[2]) * 111320 * Math.cos((a[1] * Math.PI) / 180));
+  const meet = (a, b) => Math.abs(a[0] - b[0]) <= SAME_TRAIN_S && metersOf(a, b) <= SAME_TRAIN_M;
+  // stejná linka a dvě zastávky po sobě ve stejný čas; bez linky by se u Brna spletly dva vlaky jedoucí těsně za sebou
+  const sameRuns = (pts, line) => {
+    const out = new Set();
+    pts.slice(0, -1).forEach((p, n) => {
+      const m = Math.floor(p[0] / 60);
+      for (let k = m - 2; k <= m + 2; k++) for (const [run, i] of trainRuns.get(k) ?? []) if (run.line === line && meet(p, run.pts[i]) && pts.slice(n + 1).some((x) => run.pts.slice(i + 1).some((q) => meet(x, q)))) out.add(run);
+    });
+    return [...out];
+  };
   const trainStarts = new Map(); // odjezd z výchozí (s) -> [[lat, lon]] vlaků dosud sestavených (feed.skipDuplicateTrains)
   // Vlak = jeden celostátní spoj (feed.primaryTrains, CZPTT: celá trasa a skutečná konečná), zdroj s ownsTrips (PID) ho jen doplní:
   // v jeho oblasti se vymění zastávky za zastávky PID (nástupiště, stejný uzel) a živá data PID se na něj přesměrují (links.json).
@@ -220,7 +240,7 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
     for (const t of table(f['trips.txt'], ['trip_id', 'route_id', 'service_id', 'trip_headsign', 'trip_short_name', 'shape_id'])) {
       const svc = svcIdx.get(P + t.service_id);
       if (svc === undefined) continue; // v okně nejede
-      if (skipRoutes?.has(t.route_id)) continue; // viz feed.skipRoutes
+      if (skipRoutes?.has(t.route_id) || copiedTrip(t.trip_id, feed.skipTripsOf)) continue; // viz feed.skipRoutes
       if (t.shape_id) usedShapes.add(t.shape_id);
       trips.set(keep(t.trip_id), { route: routeIdx.get(t.route_id) ?? 0, svc, head: keep(t.trip_headsign), name: keep(t.trip_short_name) || null, shape: keep(t.shape_id) || null, st: [] });
     }
@@ -356,6 +376,16 @@ export function buildRegion({ region, tz, feeds, now = Date.now(), days = WINDOW
         if (s0 && Number.isFinite(s0[3])) {
           if (feed.skipDuplicateTrains && at?.some(([la, lo]) => Math.abs(la - s0[3]) < 0.004 && Math.abs(lo - s0[4]) < 0.006)) return;
           if (at) at.push([s0[3], s0[4]]); else trainStarts.set(timeline[0][3], [[s0[3], s0[4]]]);
+        }
+        const pts = trainRuns ? runPoints(timeline) : null;
+        if (pts && feed.skipDuplicateTrains) { // zůstanou jen dny, které první zdroj nemá
+          const mask = services[svc][1], same = sameRuns(pts, lineNo(t.route));
+          const rest = [...mask].map((c, d) => (c === '1' && !same.some((r) => r.mask[d] === '1') ? '1' : '0')).join('');
+          if (!rest.includes('1')) return;
+          if (rest !== mask) { services.push([`${services[svc][0]}~${id}`, rest]); svc = services.length - 1; }
+        } else if (pts) {
+          const run = { mask: services[svc][1], pts, line: lineNo(t.route) };
+          pts.forEach((p, i) => { const k = Math.floor(p[0] / 60); (trainRuns.get(k) ?? trainRuns.set(k, []).get(k)).push([run, i]); });
         }
       }
       if ((feed.ownsTrips || feed.ownsStarts) && timeline.length) { // ownsStarts (JMK): jen aby plný feed spoj nezdvojil
@@ -857,7 +887,7 @@ async function main() {
     if (files['route_sub_agencies.txt']) licences.set(feed.id, new Set([...table(files['route_sub_agencies.txt'], ['route_licence_number'])].map((r) => r.route_licence_number)));
     const skipLicences = licences.get(feed.skipLicencesOf) ?? null; // region bez PID: nic se nevynechává
     const skipLines = feed.skipLinesOf ? { licence: new RegExp(feed.skipLinesOf.licence), names: lineNames.get(feed.skipLinesOf.feed) ?? new Set() } : null;
-    feeds.push({ prefix: feed.prefix ?? '', skipLicences, skipLines, skipRoutes: feed.onlyMissingFrom ? routeIds.get(feed.onlyMissingFrom) : null, ownsStarts: feed.ownsStarts === true, node: feed.node, czechNames: feed.czechNames === true, cityPrefix: feed.cityPrefix ?? null, skipDuplicateTrains: feed.skipDuplicateTrains === true, noRouteColors: feed.noRouteColors === true, ownsTrips: feed.ownsTrips === true, primaryTrains: feed.primaryTrains === true, twinTrips: feed.twinTrips === true, yieldsTrips: feed.yieldsTrips === true, boardsExcludeBox: feed.boardsExcludeBox ?? null, grouped: feed.grouped, railShapes: feed.railShapes === true, geoFill: feed.geoFill === true, boardsExcludeIds: feed.boardsExcludeIds ? new RegExp(feed.boardsExcludeIds) : null, tracks: feed.tracks === true, open: () => readGtfsZip(readSync(path)) });
+    feeds.push({ prefix: feed.prefix ?? '', skipLicences, skipTripsOf: skipLicences ? feed.skipLicencesOf : null, skipLines, skipRoutes: feed.onlyMissingFrom ? routeIds.get(feed.onlyMissingFrom) : null, ownsStarts: feed.ownsStarts === true, node: feed.node, czechNames: feed.czechNames === true, cityPrefix: feed.cityPrefix ?? null, skipDuplicateTrains: feed.skipDuplicateTrains === true, noRouteColors: feed.noRouteColors === true, ownsTrips: feed.ownsTrips === true, primaryTrains: feed.primaryTrains === true, twinTrips: feed.twinTrips === true, yieldsTrips: feed.yieldsTrips === true, boardsExcludeBox: feed.boardsExcludeBox ?? null, grouped: feed.grouped, railShapes: feed.railShapes === true, geoFill: feed.geoFill === true, boardsExcludeIds: feed.boardsExcludeIds ? new RegExp(feed.boardsExcludeIds) : null, tracks: feed.tracks === true, open: () => readGtfsZip(readSync(path)) });
     console.log(`${feed.id}: ${(buf.length / 1e6).toFixed(1)} MB, ${Date.now() - t0} ms`);
   }
   // --download-only: jen stáhnout zdroje do data/cache (hledání spojení je potřebuje, když se region ten den už sestavil dřív)

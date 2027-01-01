@@ -36,6 +36,16 @@
           "X-Access-Token": "${GOLEMIO_API_KEY}"
         },
         "every": 15
+      },
+      {
+        "id": "pid-al",
+        "kind": "alert",
+        "trainText": true,
+        "url": "https://api.golemio.cz/v2/vehiclepositions/gtfsrt/alerts.pb",
+        "headers": {
+          "X-Access-Token": "${GOLEMIO_API_KEY}"
+        },
+        "every": 60
       }
     ]
   },
@@ -217,7 +227,6 @@
     "realtime": [
       { "id": "cz-jmk-vp", "url": "https://kordis-jmk.cz/gtfs/gtfsReal.dat", "prefix": "jmk:", "positionDelay": true, "every": 30, "scope": "rest" },
       { "id": "cz-jdf-tu", "url": "https://motis.obehy.cz/get-feeds/cz-jdf-gtfs-rt.pb", "every": 60, "scope": "rest" },
-      { "id": "cz-duk", "format": "duk", "url": "https://tabule.portabo.cz/api/v1-tabule/cis/GetTraffic/0", "every": 30, "scope": "rest" },
       { "id": "cz-czptt-tu", "trains": true, "url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs-rt.pb", "every": 60, "scope": "rest" }
     ]
   },

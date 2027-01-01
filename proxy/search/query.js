@@ -21,9 +21,10 @@ export function parseQuery(params, legsToo = false) {
     transfers: int('transfers', 0, 7, 7), extra: int('extra', -5, 15, 0) * 60, lucky: int('lucky', 0, 99, 2), long: p('long') === '1', node: p('walk') === 'node', ...(p('wc') === '1' ? { wc: true } : {}), exact: p('exact') === '1', quick: p('quick') === '1', after: Number(p('after')) || null, before: Number(p('before')) || null };
   // od polohy: okolní stanice a chůze k nim ("id~s,…"); poloha sama se neposílá. U rozlehlého uzlu je chůze ke každému jeho
   // místu zvlášť ("id@50.0886:14.4314~s"), souřadnice jsou místa ze seznamu zastávek (pořadí míst by se mezi verzemi dat mohlo lišit).
-  if (p('near')) {
-    if (!/^\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}(,\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}){0,59}$/.test(p('near'))) return null;
-    q.near = p('near').split(',').map((s) => {
+  // end = totéž pro cíl: vybraná část uzlu („ul. Bolzanova“) má 0 s, platí jen její zastávky
+  for (const key of ['near', 'end']) if (p(key)) {
+    if (!/^\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}(,\d{1,12}(@\d{1,2}\.\d{1,5}:\d{1,2}\.\d{1,5})?~\d{1,4}){0,59}$/.test(p(key))) return null;
+    q[key] = p(key).split(',').map((s) => {
       const [where, sec] = s.split('~'), [id, at] = where.split('@');
       return { id, sec: Number(sec), ...(at ? { at: at.split(':').map(Number) } : {}) };
     });
@@ -87,12 +88,22 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
     return found;
   }
 
+  // chůze k zastávce: sloupek patří k nejbližšímu místu uzlu (na pár set metrů stačí rovina)
+  function secTo(b, parts, s) {
+    if (parts.length === 1 || !parts[0].at) return parts[0].sec;
+    const { lat, lon } = b.stops[s], far = ({ at }) => (at ? (at[0] - lat) ** 2 + ((at[1] - lon) * 0.64) ** 2 : Infinity);
+    return parts.reduce((x, y) => (far(y) < far(x) ? y : x)).sec;
+  }
+
   // den, stanice a volby z dotazu telefonu -> dotaz plánovače
   // how = { order, signal }: přednost a zrušení pro pořadník výpočtů (turns.js na serveru)
   async function prepare(q, how) {
     const b = await ready(how);
     bare = !b.net?.tripWc;
     const from = platforms(b, q.from), to = platforms(b, q.to), via = q.via ? platforms(b, q.via) : null;
+    // vybraná část cíle; když v síti žádnou zastávku nemá, platí celý uzel
+    const end = q.end ? [...to].filter((s) => !secTo(b, q.end, s)) : [];
+    if (end.length) { to.clear(); for (const s of end) to.add(s); }
     if (!from.size || !to.size || (via && !via.size)) return { error: 'unknown_stop' };
     const day = Math.round((Date.UTC(+q.date.slice(0, 4), +q.date.slice(4, 6) - 1, +q.date.slice(6, 8)) - Date.UTC(+b.base.slice(0, 4), +b.base.slice(4, 6) - 1, +b.base.slice(6, 8))) / 86_400_000);
     if (!(day >= 0 && day < DAYS)) return { error: 'out_of_range' };
@@ -175,16 +186,11 @@ export function createQuery({ ready, nodes, walkBetween = () => undefined, tz, n
         const parts = q.near.filter((n) => n.id === id);
         const stops = [...platforms(b, id)];
         if (stops.some((s) => query.to.includes(s))) continue;
-        // sloupek patří k nejbližšímu místu uzlu (na pár set metrů stačí rovina)
-        const secOf = (s) => {
-          if (parts.length === 1 || !parts[0].at) return parts[0].sec;
-          const { lat, lon } = b.stops[s], far = ({ at }) => (at ? (at[0] - lat) ** 2 + ((at[1] - lon) * 0.64) ** 2 : Infinity);
-          return parts.reduce((x, y) => (far(y) < far(x) ? y : x)).sec;
-        };
-        for (const s of stops) { const sec = secOf(s); if (!access.has(s) || access.get(s) > sec) { access.set(s, sec); origin.set(s, id); } }
+        for (const s of stops) { const sec = secTo(b, parts, s); if (!access.has(s) || access.get(s) > sec) { access.set(s, sec); origin.set(s, id); } }
       }
       // jen vybraná část jednoho uzlu (ne poloha): délka celé cesty pěšky ze seznamu dvojic platí dál
       const chosen = q.near.every((n) => n.id === q.from) && q.near.some((n) => n.at && !n.sec);
+      if (chosen && q.exact) for (const [s, sec] of [...access]) if (sec && [...access.values()].includes(0)) access.delete(s); // „jen zadané zastávky“: jen ta část
       if (access.size) Object.assign(query, { from: [...access.keys()], access, ...(chosen ? {} : { walkM: undefined }) });
       else origin = null;
     }

@@ -51,6 +51,14 @@ const STILL_GAP_MS = 30_000;
 const STILL_M = 20;
 const STILL_HOLD_MS = 30_000;
 const STILL_EXIT_M = 100;
+// Dopočtený příjezd do výstupní platí, jen když to tam vůz od posledního měření mohl stihnout: EXIT_NEAR_M + EXIT_MPS za každou vteřinu stáří (36 km/h i se zatáčkami);
+// nejpozději ale EXIT_OVERDUE_MS po očekávaném příjezdu, aby výzva nechyběla, když vůz i telefon mlčí.
+// Jen silniční vozy a tramvaje: vlaky a metro mají rovnoměrnou jízdu a vlastní pravidla (přehrání 77 záznamů: EC 141 by výzvu ztratil).
+// Autobus 413 31. 12.: poslední úsek 20 min, dopočet průměrnou rychlostí byl v cíli 1,8 km napřed a aplikace řekla „vystup“ a skončila.
+const EXIT_NEAR_M = 300;
+const EXIT_MPS = 10;
+const EXIT_OVERDUE_MS = 60_000;
+const EXIT_PHONE_M = 120; // „vystoupil“ se pozná z telefonu, jen když byl naměřený takhle blízko výstupní (nástupiště bývá od bodu zastávky i 60 m)
 // Do výstupní dopočtené (ne hlášené) „vystup teď“ jen, když vůz předchozí zastávku opustil, nebo když v ní dopočet
 // stojí už tak dlouho (test 7. 12., tramvaj 24: dopočet dojel do Divadla pod Palmovkou, tramvaj stála před
 // Libeňským zámkem – „vystup teď“ o zastávku dřív)
@@ -509,6 +517,11 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   // a sledování by skončilo dřív, než vůz do výstupní dojede (test 4. 12. bez telefonu: konec 5 s před příjezdem).
   // Bez zprávy skončí fáze „vystup teď“ po 3 min.
   if (exitIdx >= 0 && pos > exitIdx && obs.p <= exitIdx) pos = exitIdx;
+  const measured = obs.source === 'gps' || obs.source === 'phone';
+  const exitDue = exitIdx > 0 ? eta[exitIdx] ?? f.arr[exitIdx] + (Number.isFinite(trip.vehicle?.delay) ? trip.vehicle.delay * 1000 : 0) : 0;
+  const exitFar = exitIdx > 0 && trip.type !== 'train' && !String(trip.type).startsWith('metro') && now < exitDue + EXIT_OVERDUE_MS && measured && !obs.matched && obs.gps && obs.p < exitIdx
+    && (metersBetween(obs.gps, f.stops[exitIdx]) ?? 0) > EXIT_NEAR_M + EXIT_MPS * Math.max(0, age / 1000);
+  if (exitFar && pos >= exitIdx) pos = exitIdx - 0.03;
   // Zpět se smí jen podle nové skutečné zprávy o voze (ne podle odhadu z časů) a jen o víc než BACK_TOLERANCE;
   // první skutečná zpráva po odhadu z časů platí vždy.
   const real = obs.source === 'gps' || obs.source === 'phone';
@@ -595,7 +608,7 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
     // (ne, když je vůz už víc než zastávku za ní – aplikace otevřená až dlouho po výstupu, test 8. 12.)
     if (memo.phase !== 'exit' && memo.phase !== 'done' && !memo.exitLate && pos < exitIdx + 1.5) memo.exitLate = now;
     phase = memo.exitLate && now - memo.exitLate < EXIT_HOLD_MS ? 'exit' : 'done';
-  } else if (atExitSure || (next === exitIdx && etaS(exitIdx) !== null && etaS(exitIdx) <= exitSoon
+  } else if (atExitSure || (!exitFar && next === exitIdx && etaS(exitIdx) !== null && etaS(exitIdx) <= exitSoon
     && !(trip.type === 'train' && obs.source === 'phone' && !obs.old && metersBetween(obs.gps, f.stops[exitIdx]) > EXIT_TRAIN_FAR_M))) phase = 'exit';
   else if (next === exitIdx || atExit) phase = 'next';
   else if (next === prevOn(exitIdx)) phase = 'prepare';
@@ -607,7 +620,8 @@ export function rideState(trip, ride, now = Date.now(), memo = {}, { phone = nul
   if (phase === 'next' && memo.phase === 'exit' && !stillBefore) phase = 'exit';
   // vystoupil: telefon stojí ve výstupní (vůz odjel bez něj nebo tam stojí dlouho)
   // (ze starého měření jen když bylo samo ve výstupní: dopočtená poloha ve výstupní neznamená, že telefon opravdu stojí)
-  if (phase === 'exit' && obs.source === 'phone' && at && cur === exitIdx && (!obs.old || (metersBetween(obs.gps, f.stops[exitIdx]) ?? Infinity) <= radius)) {
+  // (31. 12., autobus 413: telefon 291 m a 1,8 km před výstupní, dopočet už v ní, a sledování skončilo)
+  if (phase === 'exit' && obs.source === 'phone' && at && cur === exitIdx && (obs.p === exitIdx || (metersBetween(obs.gps, f.stops[exitIdx]) ?? Infinity) <= Math.max(radius, EXIT_PHONE_M))) {
     if (memo.phoneExitAt == null) memo.phoneExitAt = obs.t;
     if (now - memo.phoneExitAt > EXIT_STAY_MS || (vehFresh && veh.p > exitIdx + 0.2)) { phase = 'done'; memo.gotOff = true; }
   }

@@ -64,7 +64,7 @@ export function wideParts(node) {
 export function nodeAreas(node) {
   const x = wideParts(node);
   if (!x) return [];
-  const areas = [];
+  const areas = []; // vrací { name (krátce), full (jak ho píše zdroj), ids (sloupky), places (místa z node.x) }
   const count = new Map(); // místo -> počet sloupků: část se jmenuje podle toho, kde jich je nejvíc
   const near = (a, list) => list.reduce((m, p) => (distance(a[0], a[1], p[0], p[1]) < distance(a[0], a[1], m[0], m[1]) ? p : m));
   for (const s of node.s) if (s.a) { const p = near(s.a, x); count.set(p, (count.get(p) ?? 0) + 1); }
@@ -78,14 +78,14 @@ export function nodeAreas(node) {
   for (const a of areas) a.ids = new Set();
   for (const s of node.s) if (s.a) for (const id of s.g) of.get(near(s.a, x)).ids.add(id);
   // „Praha Masarykovo nádraží“ → „Masarykovo nádraží“, když se tak v té části něco jmenuje
-  return areas.map((a) => ({ name: nodeTitle(a.names.filter((n) => a.names[0].endsWith(n)).sort((p, q) => p.length - q.length)[0], node).title, ids: a.ids }));
+  return areas.map((a) => ({ name: nodeTitle(a.names.filter((n) => a.names[0].endsWith(n)).sort((p, q) => p.length - q.length)[0], node).title, full: a.names[0], ids: a.ids, places: a.places }));
 }
 // Odhad chůze v sekundách: vzdušná čára + 30 %, 1,2 m/s, celé minuty
 export const walkSec = (m) => (m < 60 ? 0 : Math.ceil((m * 1.3) / 1.2 / 60) * 60);
 // Vybrané místo rozlehlého uzlu jako začátek cesty: [{ id, sec, lat, lon }], samo 0 s, ostatní místa s chůzí. Jinak null.
 export function walkFromPart(node, name) {
   const x = wideParts(node);
-  const mine = x?.filter((p) => p[2] === name || fullName(p[2]) === name || nodeTitle(p[2], node).title === name) ?? [];
+  const mine = nodeAreas(node).find((a) => a.name === name)?.places ?? x?.filter((p) => p[2] === name || fullName(p[2]) === name || nodeTitle(p[2], node).title === name) ?? [];
   if (!mine.length || mine.length === x.length) return null;
   return x.map((p) => ({ id: node.id, lat: p[0], lon: p[1], sec: mine.includes(p) ? 0 : walkSec(Math.min(...mine.map((m) => distance(m[0], m[1], p[0], p[1])))) }));
 }
@@ -342,6 +342,13 @@ function markCountries(hits, near) {
 // Výsledek: { hits: [{ node, name, lat, lon, kinds }], total } — total = kolik uzlů odpovídá celkem
 // country (kód státu) mají jen zásahy, jejichž obec nebo název je mezi výsledky ve víc státech (Košice, Žilina): jinde by stát jen překážel.
 // near = { lat, lon }: stejnojmenné uzly (Bulovka v Praze i jinde) se mezi sebou řadí podle vzdálenosti od něj; jinak podle důležitosti.
+// Části uzlu, na které dotaz míří přímo („bolzanova“, „liberec aut“): každé slovo sedí na část nebo obec, ale ne na jméno uzlu.
+export function areasFor(node, query) {
+  const areas = nodeAreas(node), q = expand(normalize(query)).split(' ').filter(Boolean);
+  const fits = (...names) => { const w = names.filter(Boolean).flatMap((n) => [...normalize(n).split(' '), ...expand(normalize(n)).split(' ')]); return q.every((t) => w.some((v) => v.startsWith(t))); };
+  return !q.length || fits(node.n, node.m) ? [] : areas.filter((a) => fits(a.name, a.full, node.m));
+}
+
 export function searchNodes(nodes, query, { limit = 12, near = null } = {}) {
   const q = normalize(query);
   if (!q) return { hits: [], total: 0 };
@@ -501,7 +508,7 @@ function rowsOf(node, departures, favs) {
     out.push({
       stop, key: stopKey(stop), line: d.line, type: d.type, headsign: d.headsign, name: d.name ?? null, night: Boolean(d.night),
       platform: platOf(d) ?? stop.p ?? null, platformLive: Boolean(d.platformLive), ...(d.platformOk ? { platformOk: true } : {}), favLine, favStop, fav: favLine || favStop,
-      t: depTime(d), realtime: isLive(d), delay: d.delay ?? null, canceled: Boolean(d.canceled),
+      t: depTime(d), realtime: isLive(d), delay: d.delay ?? null, ...(d.said ? { said: true } : {}), canceled: Boolean(d.canceled),
       trip: d.trip ?? null, scheduled: d.scheduled, stopId: d.stop, partial: Boolean(d.partial), ends: d.ends ?? null, detour: Boolean(d.detour), diverted: Boolean(d.diverted), theory: Boolean(d.theory), color: d.color ?? null, via: d.via ?? null, viaDetour: d.viaDetour ?? null, textColor: d.textColor ?? null, nextStop: d.nextStop ?? null,
     });
   }
@@ -715,15 +722,16 @@ export function tripTimeline(trip, { stopId, name = null, scheduled, delay = nul
   const lastShift = st.stops.reduce((a, s) => (s.eta != null ? s.eta - s.sched : a), st.delay * 1000);
   const stops = st.stops.map((s, i) => ({
     id: s.id, name: bareName(s.name), platform: platOf(raw[i]) ?? namePlat(s.name), platformLive: Boolean(raw[i].platformLive), ...(raw[i].platformOk ? { platformOk: true } : {}), seq: s.seq,
-    sched: s.sched, pred: s.eta ?? s.sched + lastShift, passed: s.passed, mine: i === st.mine, skipped: s.skipped, ...(s.approx ? { approx: true } : {}), ...(s.carrier != null ? { carrier: s.carrier } : {}), off: Boolean(raw[i].off), notice: Boolean(raw[i].notice), ...(raw[i].notice === 'detour' ? { moved: true } : {}),
+    sched: s.sched, pred: s.eta ?? s.sched + lastShift, passed: s.passed, mine: i === st.mine, skipped: s.skipped, ...(s.approx || trip.said ? { approx: true } : {}), ...(s.carrier != null ? { carrier: s.carrier } : {}), off: Boolean(raw[i].off), notice: Boolean(raw[i].notice), ...(raw[i].notice === 'detour' ? { moved: true } : {}),
   }));
   const v = trip.vehicle;
-  const ended = v?.state === 'after_track' || (st.at && st.cur >= n - 1) || (st.source === 'schedule' && Math.max(st.stops[n - 1].sched, st.stops[n - 1].eta ?? 0) + 30 * 60_000 < now);
+  // Výstup na konečné: konec určí fáze (ride.js), ne samotný dojezd – ten může být jen dopočet (31. 12., 413: karta zmizela 300 m a 1,8 km před cílem)
+  const ended = v?.state === 'after_track' || (st.at && st.cur >= n - 1 && (st.exit < 0 || st.phase === 'done' || now > st.stops[n - 1].sched + Math.max(0, st.delay) * 1000 + 5 * 60_000)) || (st.source === 'schedule' && Math.max(st.stops[n - 1].sched, st.stops[n - 1].eta ?? 0) + 30 * 60_000 < now);
   if (ended) for (const s of stops) s.passed = true;
   const vehicle = st.pos < 0 ? -1 : st.at || st.next < 0 ? st.cur : st.next;
   return {
     stops, mine: st.mine, vehicle, vehicleAt: st.at, ended, live: st.source === 'gps' || st.source === 'times' || st.source === 'phone', real: st.source === 'gps' || st.source === 'phone',
-    stale: st.stale, delay: st.delay, canceled: Boolean(trip.canceled), detour: Boolean(trip.detour), notices: trip.notices ?? [], cut: cutOf(stops), progress: st.pos < 0 ? null : st.pos, st,
+    stale: st.stale, delay: st.delay, ...(trip.said ? { said: true } : {}), canceled: Boolean(trip.canceled), detour: Boolean(trip.detour), notices: trip.notices ?? [], cut: cutOf(stops), progress: st.pos < 0 ? null : st.pos, st,
   };
 }
 

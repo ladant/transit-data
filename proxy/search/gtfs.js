@@ -3,7 +3,7 @@ import { scopeOfPrefix } from '../countries.js';
 import { readFileSync } from 'node:fs';
 import { makeBuilder } from './net.js';
 import { shortTrip } from '../timetable/buckets.js';
-import { readGtfsZip, table, serviceMasks, gtfsExtended, skippedRoutes } from '../../scripts/build-timetable.mjs';
+import { readGtfsZip, table, serviceMasks, gtfsExtended, skippedRoutes, copiedTrip } from '../../scripts/build-timetable.mjs';
 import { routeType, withoutPlatform } from '../format.js';
 import { filterKind } from '../../web/src/core.js';
 import { basename } from 'node:path';
@@ -216,8 +216,9 @@ function addFeed(builder, zipPath, feed, { rules, seen, official, links, inside,
     skipLicences: seen.get(rule.skipLicencesOf)?.licences,
     skipLines: other && { licence: new RegExp(rule.skipLinesOf.licence), names: other.lineNames },
   });
+  const owner = seen.get(rule?.skipLicencesOf)?.licences ? rule.skipLicencesOf : null;
   const tripSvc = new Map(), tripLine = new Map(), tripWc = new Map();
-  for (const t of table(files['trips.txt'], ['trip_id', 'service_id', 'route_id', 'wheelchair_accessible'])) { if (skip?.has(t.route_id) || (noTrains && lines[routeLine.get(t.route_id)]?.kind === 'train')) continue; tripSvc.set(t.trip_id, svcOf(t.service_id)); tripLine.set(t.trip_id, routeLine.get(t.route_id) ?? 0); if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') tripWc.set(t.trip_id, Number(t.wheelchair_accessible)); }
+  for (const t of table(files['trips.txt'], ['trip_id', 'service_id', 'route_id', 'wheelchair_accessible'])) { if (skip?.has(t.route_id) || copiedTrip(t.trip_id, owner) || (noTrains && lines[routeLine.get(t.route_id)]?.kind === 'train')) continue; tripSvc.set(t.trip_id, svcOf(t.service_id)); tripLine.set(t.trip_id, routeLine.get(t.route_id) ?? 0); if (t.wheelchair_accessible === '1' || t.wheelchair_accessible === '2') tripWc.set(t.trip_id, Number(t.wheelchair_accessible)); }
 
   // Řádky jednoho spoje nemusí jít po sobě (SNCB od 12. 12., De Lijn a TEC vždy): nejdřív se posbírají do
   // číselných polí (21 B na řádek), pak se po spojích seřadí podle stop_sequence a teprve potom jdou do builderu.

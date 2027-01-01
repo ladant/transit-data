@@ -250,12 +250,14 @@ export function mergeBase(list, base) {
 
 // Česko (P57): zastávka, která se jmenuje jako nádraží nebo terminál a stojí u nástupiště vlaku, patří do uzlu stanice („Jihlava, Městské nádraží“
 // × „Jihlava město“, „Havlíčkův Brod, Dopravní terminál“). Obecné pravidlo, žádný seznam měst; návrh a čísla v docs/NAZVY.md.
-// Až po mergeBase: uzly ze seznamu PID se nikam nepřidávají (PID si je skládá sama), jen se k nim smí připojit cizí zastávka.
+// Až po mergeBase: uzel ze seznamu PID nezaniká (číslo drží oblíbené a odkazy). Když je u nádraží, které PID nemá (Litoměřice město × Litoměřice,aut.nádr., P65), připojí se
+// nádraží k němu a dá mu jméno; dva uzly PID se nespojují nikdy (ty si skládá PID sama, Praha se nemění).
 const CZ_STATION_M = 360; // rozhodl uživatel 29. 12.: Brno, Hlavní nádraží (viz i stejné jméno níže)
 const CZ_NEAR_M = 100; // rozcestí, „u nádraží“, „pod žel.st.“: jen když je opravdu u nádraží
 const CZ_STATION = /(^| )(nadr|nadrazi|(zel|zeleznicni) (st|stan|stanice|zast|zastavka|nadr|nadrazi)|hl n|hln|zst|zast cd|cd|autobusove (st|stanoviste|nadrazi)|aut (nadr|st|stan|nadrazi)|terminal|dopravni uzel)( |$)|autobusoveho nadrazi/;
-const CZ_NO = /(^| )(prejezd|zavory|nadrazni|nakl|nakladove|nakladni|podjezd|podchod|zadni|stare nadrazi)( |$)/;
+const CZ_NO = /(^| )(uhelne|prejezd|zavory|nadrazni|nakl|nakladove|nakladni|podjezd|podchod|zadni|stare nadrazi)( |$)/;
 const CZ_BESIDE = /(^| )(rozc|odb|sidl)( |$)|(^| )(u|k|ke|pod|nad|za|naproti) (\S+ )?(nadr|nadrazi|zel|zeleznicni|aut|autobusoveho|terminalu)( |$)/;
+const CZ_COMMON = /^(nadrazi|hlavni|stanice|zastavka|zeleznicni|autobusove|terminal|mesto|praha)$/;
 const CZ_RAIL = /(^| )(zel|zeleznicni) (st|stanice|zast|zastavka)( |$)/;
 export function czStationMatch(name, d) {
   const key = norm(name);
@@ -286,10 +288,25 @@ export function joinStations(list, base = new Set()) {
   };
   // táž stanice dvakrát (IDS JMK „Vyškov, železniční stanice“ × CZPTT „Vyškov na Moravě“): dřív než autobusy, ať mají jen jednu
   const word = (n) => norm(n.n).split(' ')[0].slice(0, 5);
+  const long = (n) => norm(n.n).split(' ').filter((w) => w.length > 4 && !CZ_COMMON.test(w));
+  const alike = (t, n) => word(t) === word(n) || long(n).some((w) => norm(t.n).split(' ').some((v) => v.startsWith(w)));
   for (const n of list.nodes) {
-    if (base.has(n.id) || !isTrain(n) || !CZ_RAIL.test(norm(n.n))) continue;
-    const to = nearest(n, (t) => !CZ_RAIL.test(norm(t.n)) && (word(t) === word(n) || norm(n.n).split(' ').some((w) => w.length > 4 && norm(t.n).startsWith(w))));
-    if (to) join(n, to.t);
+    // i „Břeclav, autobusové nádraží“: IDS JMK má pod ním také vlaky, stanice CZPTT „Břeclav“ stojí vedle (P65)
+    const rail = CZ_RAIL.test(norm(n.n));
+    if (base.has(n.id) || gone.has(n) || !isTrain(n) || !(rail || (CZ_STATION.test(norm(n.n)) && n.s.some((s) => s.t !== 'train')))) continue;
+    const to = nearest(n, (t) => !(rail ? CZ_RAIL : CZ_STATION).test(norm(t.n)) && !CZ_NO.test(norm(t.n)) && alike(t, n));
+    if (to && (rail || czStationMatch(n.n, to.d))) join(n, to.t);
+  }
+  // nádraží, které PID nemá, k zastávce PID před ním
+  for (const n of list.nodes) {
+    if (!base.has(n.id) || isTrain(n) || !CZ_STATION.test(norm(n.n))) continue;
+    const to = nearest(n, (t) => !base.has(t.id));
+    if (!to || !czStationMatch(n.n, to.d) || CZ_NO.test(norm(to.t.n)) || !alike(to.t, n)) continue;
+    for (const s of n.s) s.n ??= n.n;
+    const old = n.n;
+    n.n = to.t.n;
+    join(to.t, n);
+    n.o = [...new Set([...(n.o ?? []), old])];
   }
   for (const n of list.nodes) {
     if (base.has(n.id) || gone.has(n) || isTrain(n) || !CZ_STATION.test(norm(n.n))) continue;
