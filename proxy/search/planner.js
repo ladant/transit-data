@@ -30,6 +30,10 @@ const CHANGE_COST = 5 * 60;
 const TIGHT_SPARE = 3 * 60; // s rezervy nad požadovaný čas na přestup, pod to se hledá jistější
 const SAFER_GAIN = 4 * 60; // o kolik víc rezervy musí jistější mít
 const SAFER_LATE = 2 * 60; // o kolik později smí dojet
+// Těsný přestup smí kvůli větší rezervě přejít v téže zastávce o kus dál (1. 1. 2027, Bulovka → Ocelářská: tram 10 → 7 na Krejcárku 2–3 min, na Palmovce, kam
+// desítka dojede dřív, 7 min, ale přechází se o necelé 2 min déle)
+const ROOM_WALK = 3 * 60; // o kolik déle smí jít
+const ROOM_GAIN = 2 * 60; // o kolik víc času nad potřebu musí zbýt
 const SAFER_BEFORE = 25 * 60; // o kolik dřív než těsná cesta smí vyrazit
 const cheaper = (a, b) => a.transfers < b.transfers && a.legs.some((l) => l.type === 'ride')
   && Math.max(0, b.depart - a.depart) + Math.max(0, a.arrive - b.arrive) <= (b.transfers - a.transfers) * CHANGE_COST;
@@ -360,16 +364,19 @@ export function makePlanner(net, { maxRounds = 8, lasting = false } = {}) {
       const pa = schedule(net, a.tripIndex), pb = schedule(net, b.tripIndex);
       const walkOf = (x, y) => (x === y ? 0 : walkSec(x, y) || null);
       let best = { w: walkOf(a.to, b.from) ?? DEFAULT_WALK, spare: b.dep - a.arr, i: a.toPos, j: b.fromPos };
-      const was = best.w, cands = [];
+      const was = best.w, cands = [], room = [];
+      const tight = best.spare - need(a, b, q);
       for (let i = a.fromPos + 1; i < endA; i++) {
         if (!(live.patFlags[psA + i] & 2)) continue;
         const x = live.patStops[psA + i], arr = a.arr + late(pa.arr[i], pa.arr[a.toPos]);
         for (let j = 0; j < b.toPos; j++) {
           if (!(live.patFlags[psB + j] & 1)) continue;
           const y = live.patStops[psB + j], w = walkOf(x, y);
-          if (w === null || w > best.w) continue;
+          const far = w > best.w;
+          if (w === null || (far && (tight >= TIGHT_SPARE || i >= a.toPos || w > was + ROOM_WALK || net.stopNode?.[x] !== net.stopNode?.[y]))) continue;
           const spare = b.dep + late(pb.dep[j], pb.dep[b.fromPos]) - arr;
           const needed = pad(x === y ? change(x, q.minChange) : transferNeed(net, x, y, w, q.minChange), q.extra);
+          if (far) { if (spare <= MAX_WAIT && spare - needed >= tight + ROOM_GAIN) room.push({ w, i, j }); continue; }
           if (spare >= needed) cands.push({ w, spare, needed, i, j });
           if (spare >= needed && (w < best.w || spare > best.spare)) best = { w, spare, i, j };
         }
@@ -382,6 +389,7 @@ export function makePlanner(net, { maxRounds = 8, lasting = false } = {}) {
         const now = b.dep - a.arr;
         const ok = cands.filter((x) => x.w <= was && x.i < a.toPos && x.spare >= x.needed + COMFORT_SPARE && x.spare <= MAX_WAIT && x.spare >= now + MIN_GAIN).sort((p, r) => p.i - r.i || p.w - r.w || r.spare - p.spare)[0];
         if (ok) best = ok;
+        else if (room.length) best = room.sort((p, r) => p.i - r.i || p.w - r.w)[0]; // těsný přestup: radši pár kroků navíc než honička
       }
       a.arr += late(pa.arr[best.i], pa.arr[a.toPos]);
       a.toPos = best.i; a.to = live.patStops[psA + best.i]; a.arrDelay = late(a.arr, pa.arr[best.i]);

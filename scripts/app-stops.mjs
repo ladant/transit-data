@@ -259,6 +259,7 @@ const CZ_NO = /(^| )(uhelne|prejezd|zavory|nadrazni|nakl|nakladove|nakladni|podj
 const CZ_BESIDE = /(^| )(rozc|odb|sidl)( |$)|(^| )(u|k|ke|pod|nad|za|naproti) (\S+ )?(nadr|nadrazi|zel|zeleznicni|aut|autobusoveho|terminalu)( |$)/;
 const CZ_COMMON = /^(nadrazi|hlavni|stanice|zastavka|zeleznicni|autobusove|terminal|mesto|praha)$/;
 const CZ_RAIL = /(^| )(zel|zeleznicni) (st|stanice|zast|zastavka)( |$)/;
+const CZ_BUS = /(^| )(autobusove|aut) (nadr|nadrazi|st|stan|stanice|stanoviste)( |$)/;
 export function czStationMatch(name, d) {
   const key = norm(name);
   const spot = norm(name.split(',').at(-1)); // „Bílovice nad Svitavou, žel. stanice“ není zastávka nad nádražím
@@ -270,9 +271,9 @@ export function joinStations(list, base = new Set()) {
   const grid = new Map(); // čtverec ~1 km -> [[uzel, místo nástupiště]]
   const cell = (a, i = 0, j = 0) => `${Math.round(a[0] * 100) + i}|${Math.round(a[1] * 100) + j}`;
   for (const n of list.nodes) for (const a of isTrain(n) ? rails(n) : []) (grid.get(cell(a)) ?? grid.set(cell(a), []).get(cell(a))).push([n, a]);
-  const nearest = (n, ok) => {
+  const nearest = (n, ok, from = n.s) => {
     let best = null;
-    for (const s of n.s) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [was, a] of grid.get(cell(s.a, i, j)) ?? []) {
+    for (const s of from) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [was, a] of grid.get(cell(s.a, i, j)) ?? []) {
       let t = was; // nástupiště už patří uzlu, ke kterému se nádraží připojilo (Liberec: tramvaje před nádražím, 1. 1. 2027)
       while (gone.has(t)) t = gone.get(t);
       const d = t !== n && ok(t) ? dist(s.a, a) : Infinity;
@@ -280,6 +281,7 @@ export function joinStations(list, base = new Set()) {
     }
     return best;
   };
+  const nearestRail = (n, ok) => nearest(n, ok, n.s.filter((s) => s.t === 'train'));
   const gone = new Map(), touched = new Set();
   const join = (n, to) => {
     to.s.push(...n.s.map((s) => (s.n || n.n === to.n ? s : { ...s, n: n.n })));
@@ -296,9 +298,19 @@ export function joinStations(list, base = new Set()) {
   for (const n of list.nodes) {
     // i „Břeclav, autobusové nádraží“: IDS JMK má pod ním také vlaky, stanice CZPTT „Břeclav“ stojí vedle (P65)
     const rail = CZ_RAIL.test(norm(n.n));
-    if (base.has(n.id) || gone.has(n) || !isTrain(n) || !(rail || (CZ_STATION.test(norm(n.n)) && n.s.some((s) => s.t !== 'train')))) continue;
+    // i když tam má jen vlaky (Náměšť nad Oslavou, P66): autobusové nádraží samo stanicí není
+    if (base.has(n.id) || gone.has(n) || !isTrain(n) || !(rail || (CZ_STATION.test(norm(n.n)) && (n.s.some((s) => s.t !== 'train') || CZ_BUS.test(norm(n.n)))))) continue;
     const to = nearest(n, (t) => !(rail ? CZ_RAIL : CZ_STATION).test(norm(t.n)) && !CZ_NO.test(norm(t.n)) && alike(t, n));
     if (to && (rail || czStationMatch(n.n, to.d))) join(n, to.t);
+  }
+  // Táž stanice podle dvou zdrojů, každý ji píše jinak (P66: „Nymburk,hl.nádr.“ × „Nymburk hlavní nádraží“, „Jindřichův Hradec“ × „…-JHMD“): kolej u koleje
+  // a podobné jméno. Přednost má uzel PID, jinak ten s víc nástupišti. Dva uzly PID se nespojují.
+  const posts = (n) => n.s.filter((s) => s.t === 'train').length;
+  const stations = list.nodes.filter((n) => isTrain(n) && !base.has(n.id)).sort((a, b) => posts(a) - posts(b));
+  for (const n of stations) {
+    if (gone.has(n) || CZ_NO.test(norm(n.n))) continue;
+    const to = nearestRail(n, (t) => isTrain(t) && !CZ_NO.test(norm(t.n)) && alike(t, n) && (base.has(t.id) || posts(t) >= posts(n)));
+    if (to && to.d <= CZ_NEAR_M) join(n, to.t);
   }
   // nádraží, které PID nemá, k zastávce PID před ním
   for (const n of list.nodes) {
