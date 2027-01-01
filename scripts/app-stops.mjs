@@ -261,7 +261,8 @@ const CZ_COMMON = /^(nadrazi|hlavni|stanice|zastavka|zeleznicni|autobusove|termi
 const CZ_RAIL = /(^| )(zel|zeleznicni) (st|stanice|zast|zastavka)( |$)/;
 export function czStationMatch(name, d) {
   const key = norm(name);
-  return CZ_STATION.test(key) && !CZ_NO.test(key) && d <= (CZ_BESIDE.test(key) ? CZ_NEAR_M : CZ_STATION_M);
+  const spot = norm(name.split(',').at(-1)); // „Bílovice nad Svitavou, žel. stanice“ není zastávka nad nádražím
+  return CZ_STATION.test(key) && !CZ_NO.test(key) && d <= (CZ_BESIDE.test(spot) ? CZ_NEAR_M : CZ_STATION_M);
 }
 export function joinStations(list, base = new Set()) {
   const isTrain = (n) => n.s.some((s) => s.t === 'train');
@@ -271,19 +272,21 @@ export function joinStations(list, base = new Set()) {
   for (const n of list.nodes) for (const a of isTrain(n) ? rails(n) : []) (grid.get(cell(a)) ?? grid.set(cell(a), []).get(cell(a))).push([n, a]);
   const nearest = (n, ok) => {
     let best = null;
-    for (const s of n.s) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [t, a] of grid.get(cell(s.a, i, j)) ?? []) {
-      const d = t !== n && !gone.has(t) && ok(t) ? dist(s.a, a) : Infinity;
+    for (const s of n.s) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [was, a] of grid.get(cell(s.a, i, j)) ?? []) {
+      let t = was; // nástupiště už patří uzlu, ke kterému se nádraží připojilo (Liberec: tramvaje před nádražím, 1. 1. 2027)
+      while (gone.has(t)) t = gone.get(t);
+      const d = t !== n && ok(t) ? dist(s.a, a) : Infinity;
       if (d <= CZ_STATION_M && !(best?.d <= d)) best = { t, d };
     }
     return best;
   };
-  const gone = new Set(), touched = new Set();
+  const gone = new Map(), touched = new Set();
   const join = (n, to) => {
     to.s.push(...n.s.map((s) => (s.n || n.n === to.n ? s : { ...s, n: n.n })));
     if (n.l) to.l = [...new Set([...(to.l ?? []), ...n.l])].slice(0, 8);
     to.o = [...new Set([...(to.o ?? []), ...(n.o ?? []), ...(norm(n.n) === norm(to.n) ? [] : [n.n])])];
     to.was = [...(to.was ?? []), n.id, ...(n.was ?? [])]; // oblíbené a odkazy na staré číslo dál platí
-    gone.add(n);
+    gone.set(n, to);
     touched.add(to);
   };
   // táž stanice dvakrát (IDS JMK „Vyškov, železniční stanice“ × CZPTT „Vyškov na Moravě“): dřív než autobusy, ať mají jen jednu
